@@ -1,13 +1,33 @@
-"""Regenerate the Windows icon from the same geometry as prefneko.svg (Pillow)."""
+"""Regenerate the Windows icon from prefneko.svg (requires Pillow)."""
 from pathlib import Path
+from xml.etree import ElementTree
+
 from PIL import Image, ImageDraw
 
+resources = Path(__file__).resolve().parents[1] / "resources" / "windows"
+svg = ElementTree.parse(resources / "prefneko.svg").getroot()
+background, trace = svg
+size = int(svg.attrib["width"])
 scale = 4
-image = Image.new("RGBA", (256 * scale, 256 * scale))
+
+image = Image.new("RGBA", (size * scale, size * scale))
 draw = ImageDraw.Draw(image)
-draw.rounded_rectangle((8*scale, 8*scale, 248*scale, 248*scale), radius=60*scale, fill="#7866d5")
-points = [(48,136), (85,136), (108,79), (144,180), (170,111), (187,136), (208,136)]
-draw.line([(x*scale,y*scale) for x,y in points], fill="white", width=12*scale, joint="curve")
+x, y, width, height = (int(background.attrib[key]) * scale for key in ("x", "y", "width", "height"))
+draw.rounded_rectangle(
+    (x, y, x + width - 1, y + height - 1),
+    radius=int(background.attrib["rx"]) * scale,
+    fill=background.attrib["fill"],
+)
+
+points = [tuple(int(n) * scale for n in pair.split(",")) for pair in trace.attrib["points"].split()]
+color = trace.attrib["stroke"]
+stroke = int(trace.attrib["stroke-width"]) * scale
+radius = stroke / 2
+draw.line(points, fill=color, width=stroke, joint="curve")
 for x, y in points:
-    draw.ellipse(((x-6)*scale,(y-6)*scale,(x+6)*scale,(y+6)*scale), fill="white")
-image.resize((256,256), Image.Resampling.LANCZOS).save(Path(__file__).resolve().parents[1] / "resources" / "windows" / "prefneko.ico", sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])
+    draw.ellipse((x - radius, y - radius, x + radius - 1, y + radius - 1), fill=color)
+
+image.resize((size, size), Image.Resampling.LANCZOS).save(
+    resources / "prefneko.ico",
+    sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
+)
