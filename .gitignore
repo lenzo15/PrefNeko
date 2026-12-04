@@ -1,0 +1,27 @@
+# Generated build files
+/build/
+
+# Portable release artifacts (do not commit)
+/dist/
+
+# Local recovery files and private data
+/backups/
+/exports/
+/captures/
+/CMakeUserPresets.json
+
+# IDE and local settings
+/.vs/
+/.idea/
+*.user
+*.suo
+
+# Accidental legacy root outputs and private records
+/PrefNeko.exe
+/PrefNekoUI.exe
+/*.csv
+/*.log
+
+# Python icon-generation cache
+__pycache__/
+*.pyc

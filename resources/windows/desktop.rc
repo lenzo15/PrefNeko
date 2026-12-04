@@ -1,0 +1,4 @@
+#include <windows.h>
+#include "version.rc"
+101 ICON "prefneko.ico"
+1 RT_MANIFEST "desktop.manifest"

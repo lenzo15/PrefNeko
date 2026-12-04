@@ -1,0 +1,33 @@
+name: Build and test
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake --preset windows-x64
+      - name: Build
+        run: cmake --build --preset windows-release --parallel
+      - name: Test without real devices
+        run: ctest --preset windows-release
+      - name: Verify portable install tree
+        run: cmake --install build/windows-x64 --config Release
+
+  portable-core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake --preset core-tests
+      - name: Build
+        run: cmake --build --preset core-tests --parallel
+      - name: Test
+        run: ctest --preset core-tests
