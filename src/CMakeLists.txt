@@ -11,6 +11,7 @@ endif()
 add_library(prefneko_monitor STATIC
     monitor/monitor.cpp
     monitor/monitor_fleet.cpp
+    monitor/device_store.cpp
     platform/windows/adb_win.cpp
     platform/windows/gpu_bandwidth_adb.cpp
     platform/windows/device_info_adb.cpp)
@@ -25,7 +26,7 @@ target_link_libraries(PrefNeko PRIVATE prefneko_monitor)
 enable_language(RC)
 set(windows_resources "${PROJECT_SOURCE_DIR}/resources/windows")
 target_sources(PrefNeko PRIVATE "${windows_resources}/version.rc")
-add_executable(PrefNekoUI WIN32 desktop/desktop.cpp "${windows_resources}/desktop.rc")
+add_executable(PrefNekoUI WIN32 desktop/desktop.cpp desktop/dialogs.cpp "${windows_resources}/desktop.rc")
 target_include_directories(PrefNekoUI PRIVATE "${windows_resources}")
 set_property(SOURCE "${windows_resources}/desktop.rc" APPEND PROPERTY OBJECT_DEPENDS
     "${windows_resources}/prefneko.ico" "${windows_resources}/desktop.manifest"

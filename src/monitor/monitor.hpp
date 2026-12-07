@@ -69,6 +69,8 @@ public:
     void refresh();
     void enableGpuBandwidth(bool enabled);
 private:
+    // Exit must inspect all histories atomically with respect to sampler commits.
+    friend class MonitorFleet;
     void run(std::stop_token stop);
     void healthLoop(std::stop_token stop);
     void gpuLoop(std::stop_token stop);

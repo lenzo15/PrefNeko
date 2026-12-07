@@ -82,7 +82,7 @@ std::vector<Device> parseDevices(std::string_view dump) {
         if (!(fields >> d.serial >> d.state) || (d.state != "device" && d.state != "offline" && d.state != "unauthorized")) continue;
         for (std::string field; fields >> field;) if (field.starts_with("model:")) d.model = field.substr(6);
         if (d.model.empty()) d.model = d.serial;
-        std::replace(d.model.begin(), d.model.end(), '_', ' ');
+        else std::replace(d.model.begin(), d.model.end(), '_', ' ');
         result.push_back(std::move(d));
     }
     return result;
@@ -336,7 +336,7 @@ void Monitor::run(std::stop_token stop) {
                     if (sample.fps && frames.jankReady()) sample.jank10min = counts;
                 }
                 std::lock_guard lock(mutex_);
-                if (gen == generation_ && !serial.empty()) {
+                if (!stop.stop_requested() && gen == generation_ && !serial.empty()) {
                     if (now - healthTime_ < 8s) sample.health = health_;
                     sample.memoryPeakPss = state_.memoryPeak.pss;
                     if (state_.gpuBandwidthEnabled && now - gpuTime_ < 4s) sample.gpuBandwidth = state_.gpuBandwidth;

@@ -24,7 +24,7 @@ int main(int argc,char** argv) {
         std::cout<<"List of devices attached\n";
         for(char id:devices)if(id>='A'&&id<='Z'){
             const bool unauthorized=env("PREFNEKO_FAKE_UNAUTHORIZED").find(id)!=std::string::npos;
-            std::cout<<id<<" "<<(unauthorized?"unauthorized":"device")<<" product:test model:Simulated_"<<id<<" device:test\n";
+            std::cout<<id<<" "<<(unauthorized?"unauthorized":"device")<<" product:test model:Simulated_"<<(env("PREFNEKO_FAKE_SAME_MODEL")=="1"?'X':id)<<" device:test\n";
         }
         return 0;
     }

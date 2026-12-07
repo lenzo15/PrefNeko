@@ -15,6 +15,7 @@ PrefNeko is a native Windows tool for monitoring performance on physical Android
 ## Features
 
 - **Multi-device monitoring:** Start, pause, and resume sampling on each device independently. Switching between device views doesn't interrupt sampling.
+- **Local device list:** Manage remembered devices by ADB serial in the sidebar. Rename, hide, restore, or forget a device without changing the phone. Only device settings persist; closing with sample history requires confirmation.
 - **CSV export:** Export one device's records or combine records from multiple devices into a single CSV. Records remain available after a device disconnects. Export anything you want to keep before closing the app.
 - **GPU bandwidth monitoring:** Optionally measure read and write bandwidth on Mali / Immortalis or a verified Adreno 710 KGSL device (chip ID 0x07010000) that exposes hardware counters. This is off by default. The readings are for the entire GPU, not for an individual app.
 

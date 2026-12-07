@@ -30,6 +30,20 @@ add_dependencies(monitor_fleet_test fake_adb_test prefneko_gpu_helper)
 add_test(NAME monitor_fleet_test COMMAND monitor_fleet_test $<TARGET_FILE:fake_adb_test>)
 set_tests_properties(monitor_fleet_test PROPERTIES TIMEOUT 120 LABELS "integration")
 
+# Keep the simulated transport next to this test executable (first in SearchPathW).
+add_executable(device_management_test integration/device_management_test.cpp)
+set_target_properties(device_management_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-support/adb/$<CONFIG>")
+target_link_libraries(device_management_test PRIVATE prefneko_monitor)
+add_dependencies(device_management_test fake_adb_test)
+add_test(NAME device_management_test COMMAND device_management_test)
+set_tests_properties(device_management_test PROPERTIES LABELS "integration" TIMEOUT 90)
+
+# Opt-in native window test. Requires a window station that permits private desktops.
+add_executable(desktop_devices_ui_test integration/desktop_devices_ui_test.cpp)
+target_include_directories(desktop_devices_ui_test PRIVATE "${PROJECT_SOURCE_DIR}/resources/windows")
+add_dependencies(desktop_devices_ui_test PrefNekoUI fake_adb_test)
+
 # Explicit opt-in only: these executables may query or deploy helpers to real phones.
 if(PREFNEKO_BUILD_LIVE_TESTS)
     foreach(name IN ITEMS monitor_live_test monitor_fleet_live_test gpu_bandwidth_live_test)

@@ -10,6 +10,7 @@
 #include <wrl/client.h>
 
 #include "monitor_fleet.hpp"
+#include "dialogs.hpp"
 #include <algorithm>
 #include <cmath>
 #include <deque>
@@ -30,19 +31,8 @@ const auto purple = ColorF(0x7866D5), blue = ColorF(0x5C8DDA), teal = ColorF(0x3
 const auto lineColor = ColorF(0xE9EAF0), bg = ColorF(0xF7F8FB), white = ColorF(0xFFFFFF);
 const D2D1_COLOR_F memoryColors[]={ColorF(0x397FB8),ColorF(0xEE8C2B),ColorF(0x50A83C)};
 
-std::wstring wide(std::string_view value) {
-    if (value.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0);
-    std::wstring result(n, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(), n);
-    return result;
-}
-std::string narrow(std::wstring_view value) {
-    const int n = WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
-    std::string result(n, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(), n, nullptr, nullptr);
-    return result;
-}
+using prefneko::ui::wide;
+using prefneko::ui::narrow;
 std::wstring fmt(std::optional<double> v, int digits = 1) {
     if (!v) return L"—";
     std::wostringstream out; out << std::fixed << std::setprecision(digits) << *v; return out.str();
@@ -58,11 +48,12 @@ bool contains(D2D1_RECT_F r, float x, float y) { return x >= r.left && x < r.rig
 struct Hit { int id; D2D1_RECT_F bounds; std::wstring tip; };
 class Desktop {
 public:
-    explicit Desktop(std::string serial) : monitor(std::move(serial)) {}
+    explicit Desktop(std::string serial) : monitor(std::move(serial), prefneko::localDeviceFile()) {}
     HWND window{};
     prefneko::MonitorFleet monitor;
     prefneko::State state;
     prefneko::FleetState fleet;
+    std::vector<std::size_t> visibleRows; // Indices into the current fleet snapshot.
     struct DeviceAction { std::string serial; int kind; };
     std::map<int, DeviceAction> deviceActions;
     std::map<std::pair<std::string,int>,int> deviceActionIds;
@@ -106,7 +97,7 @@ public:
     float pageScroll() const { return page==0 ? homeScroll : overviewScroll; }
     float overviewBottom() const {
         if(page==0) {
-            const auto rows=(fleet.devices.size()+homeColumns()-1)/homeColumns();
+            const auto rows=(visibleRows.size()+homeColumns()-1)/homeColumns();
             return 174.f+static_cast<float>(std::max<std::size_t>(1,rows))*266-18;
         }
         return 550.f+2*overviewChartHeight()+gpuPanelHeight()+18;
@@ -114,7 +105,10 @@ public:
     float overviewScrollMax() const { return std::max(0.f,overviewBottom()-(h-42)); }
     void syncState() {
         fleet=monitor.state(page!=0);
+        visibleRows.clear();
+        for (std::size_t i=0; i<fleet.devices.size(); ++i) if (!fleet.devices[i].hidden) visibleRows.push_back(i);
         auto next=std::move(fleet.detail);
+        if(next.selected.empty() && !lastDevice.empty()) page=0;
         if(next.selected!=lastDevice || next.session!=lastSession) {
             scroll=0;
             if(next.selected!=lastDevice){overviewScroll=0;hover=0;if(!clearConfirmation)focus=0;pointer={-1,-1};}
@@ -336,24 +330,25 @@ public:
             hit(10+i,rect(14,y,side-28,38));
         }
         text(L"设备",rect(26,deviceHeaderTop,110,25),11,muted,true);
+        compactButton(22,rect(100,deviceHeaderTop-2,64,25),L"管理设备");
         icon(6,178,deviceHeaderTop+4,hover==20?purple:muted,14); hit(20,rect(169,deviceHeaderTop-4,32,30),L"刷新所有设备");
         float y=deviceListTop;
         const auto visible=static_cast<std::size_t>(std::clamp(static_cast<int>((h-deviceListTop-142)/76),1,6));
-        for(std::size_t i=0;i<fleet.devices.size()&&i<visible;++i,y+=76) {
-            const auto& item=fleet.devices[i];const auto& d=item.device;
+        for(std::size_t i=0;i<visibleRows.size()&&i<visible;++i,y+=76) {
+            const auto& item=fleet.devices[visibleRows[i]];const auto& d=item.device;
             const bool active=d.serial==state.selected&&page!=0;
             const int id=deviceAction(d.serial,0);
             const auto r=rect(14,y,side-28,65);
             if(active) { round(r,11,white); round(r,11,ColorF(0xE7E5F1),true); }
             else if(hover==id) round(r,11,ColorF(0xE8EBF2));
             icon(1,28,y+16,active?purple:secondary,20);
-            text(wide(d.model),rect(60,y+9,112,23),12,ink,true);
-            text(wide(d.serial),rect(60,y+32,130,19),9.5f,muted);
+            text(wide(item.displayName()),rect(60,y+9,112,23),12,ink,true);
+            text(std::wstring(d.state=="device"?L"在线 · ":d.state=="unauthorized"?L"未授权 · ":L"离线 · ")+wide(d.serial),rect(60,y+32,130,19),9.5f,muted);
             dot(183,y+20,3,!item.state.online||!item.state.samplingStarted?muted:item.state.paused?amber:teal);
             hit(id,r,wide(d.serial+" · "+d.state).c_str());
         }
-        if(fleet.devices.empty()) text(L"暂无设备",rect(28,deviceListTop+4,160,30),12,muted);
-        if(fleet.devices.size()>visible) { text(L"全部设备  ›",rect(28,y,150,30),12,purple); hit(21,rect(22,y,170,30)); }
+        if(visibleRows.empty()) text(fleet.devices.empty()?L"暂无设备":L"所有设备均已隐藏",rect(28,deviceListTop+4,160,30),12,muted);
+        if(visibleRows.size()>visible) { text(L"全部设备  ›",rect(28,y,150,30),12,purple); hit(21,rect(22,y,170,30)); }
         line(22,h-78,side-22,h-78,lineColor);
         dot(30,h-48,3.5f,fleet.connected?teal:amber);
         text(fleet.connected?std::to_wstring(fleet.connected)+L" 台在线 · "+std::to_wstring(fleet.sampling)+L" 台采样":L"等待连接",
@@ -361,24 +356,24 @@ public:
         text(L"本地采样 · C++",rect(27,h-35,155,20),10,muted);
     }
     void home(float x,float content) {
-        if(fleet.devices.empty()) {
+        if(visibleRows.empty()) {
             card(rect(x,174-homeScroll,content,248));
             icon(1,x+content/2-10,214-homeScroll,purple,24);
-            text(L"连接设备后，点击按钮开始采样",rect(x,258-homeScroll,content,30),14,ink,true,DWRITE_TEXT_ALIGNMENT_CENTER);
-            text(L"请连接 ADB 设备并允许 USB 调试；GPU 带宽检测默认关闭。",
+            text(fleet.devices.empty()?L"连接设备后，点击按钮开始采样":L"所有设备均已隐藏",rect(x,258-homeScroll,content,30),14,ink,true,DWRITE_TEXT_ALIGNMENT_CENTER);
+            text(fleet.devices.empty()?L"请连接 ADB 设备并允许 USB 调试；GPU 带宽检测默认关闭。":L"在左侧「管理设备」中恢复显示。隐藏不会更改采样状态。",
                  rect(x,296-homeScroll,content,26),11.5f,muted,false,DWRITE_TEXT_ALIGNMENT_CENTER);
             return;
         }
         const int columns=homeColumns();
         const float cw=(content-18*(columns-1))/columns;
-        for(std::size_t i=0;i<fleet.devices.size();++i) {
-            const auto& item=fleet.devices[i];const auto& s=item.state;
+        for(std::size_t i=0;i<visibleRows.size();++i) {
+            const auto& item=fleet.devices[visibleRows[i]];const auto& s=item.state;
             const float cx=x+static_cast<float>(i%columns)*(cw+18);
             const float cy=174-homeScroll+static_cast<float>(i/columns)*266;
             if(cy+248<170||cy>h-42)continue;
             card(rect(cx,cy,cw,248));
             icon(1,cx+19,cy+18,purple,18);
-            text(wide(item.device.model),rect(cx+46,cy+12,cw-158,28),13.5f,ink,true);
+            text(wide(item.displayName()),rect(cx+46,cy+12,cw-158,28),13.5f,ink,true);
             text(wide(item.device.serial),rect(cx+20,cy+41,cw-40,20),10,muted);
             const bool online=item.device.state=="device";
             const auto status=!online?(item.device.state=="unauthorized"?L"未授权":L"已离线"):
@@ -791,7 +786,7 @@ public:
         // Never resolve destructive targets from a later view or discovery result.
         for(const auto& item:fleet.devices)if(all||item.device.serial==serial){
             target.serials.push_back(item.device.serial);
-            if(!all)target.model=wide(item.device.model);
+            if(!all)target.model=wide(item.displayName());
         }
         if(target.serials.empty())return;
         if(all)target.model=L"本次范围："+std::to_wstring(target.serials.size())+L" 台设备";
@@ -836,7 +831,7 @@ public:
         for(const auto& item:fleet.devices)
             if(std::find(clearConfirmation->serials.begin(),clearConfirmation->serials.end(),item.device.serial)!=clearConfirmation->serials.end())count+=item.state.sampleCount;
         text(std::to_wstring(count)+L" 条记录",rect(x+dw-146,y+118,108,23),11,secondary,false,DWRITE_TEXT_ALIGNMENT_TRAILING);
-        text(clearConfirmation->all?L"包含离线缓存，不改变各设备的连接与采样状态。":L"仅影响此设备，其他设备与当前采样状态保持不变。",rect(x+24,y+181,dw-48,22),11,secondary);
+        text(clearConfirmation->all?L"包含隐藏和离线设备，不改变各设备的连接与采样状态。":L"仅影响此设备，其他设备与当前采样状态保持不变。",rect(x+24,y+181,dw-48,22),11,secondary);
         text(L"建议先导出；正在进行的采样会继续产生新记录。",rect(x+24,y+203,dw-48,20),10.5f,muted);
         button(clearCancel,rect(x+dw-228,y+dh-58,88,34),L"取消");
         button(clearConfirm,rect(x+dw-128,y+dh-58,104,34),clearConfirmation->all?L"清空全部":L"确认清空",-1,true);
@@ -918,9 +913,11 @@ public:
             card(rect(x,94,content,62));
             round(rect(x+16,108,34,34),10,ColorF(0xF0ECFA));icon(1,x+25,116,purple,17);
             std::wstring model=state.selected.empty()?L"选择设备":wide(state.selected);
-            for(const auto& d:state.devices)if(d.serial==state.selected)model=wide(d.model);
-            if(const auto* device=selectedDeviceInfo();device&&!device->info.data.manufacturer.empty())
-                model=wide(device->info.data.manufacturer)+L" "+model;
+            if(const auto* item=selectedDeviceInfo()) {
+                model=wide(item->displayName());
+                if(item->alias.empty()&&!item->info.data.manufacturer.empty())
+                    model=wide(item->info.data.manufacturer)+L" "+model;
+            }
             text(model,rect(x+62,102,180,24),12.5f,ink,true);text(wide(state.selected),rect(x+62,127,190,17),10,muted);
             hit(21,rect(x+10,99,244,52),L"查看设备，不影响其他设备采样");
             line(x+260,110,x+260,140,lineColor);
@@ -950,6 +947,7 @@ public:
         }else records(x,content);
         std::wstring footer;
         if(prefneko::Clock::now()<noticeUntil)footer=notice;
+        else if(!fleet.settingsError.empty())footer=wide(fleet.settingsError);
         else if(page==0)footer=fleet.error.empty()?L"默认不采样 · 点击开始后采集 · 各设备独立保存记录":wide(fleet.error);
         else if(!state.error.empty())footer=wide(state.error);
         else footer=!state.samplingStarted?L"点击“开始采样”后采集":state.paused?L"采样已暂停":L"SurfaceFlinger  ·  ADB";
@@ -987,13 +985,17 @@ public:
     }
     void devicesMenu(){
         HMENU menu=CreatePopupMenu();
-        const auto devices=state.devices; // A native popup runs a nested message loop; freeze its IDs.
-        if(devices.empty())AppendMenuW(menu,MF_STRING|MF_GRAYED,0,L"暂无设备");
-        for(std::size_t i=0;i<devices.size();++i){const auto& d=devices[i];
-            const auto label=wide(d.model+"   "+d.serial+(d.state=="device"?"":"  ["+d.state+"]"));
-            AppendMenuW(menu,MF_STRING|(d.serial==state.selected?MF_CHECKED:0),1000+i,label.c_str());}
+        std::vector<std::string> serials; // A native popup pumps timers; freeze its command targets.
+        if(visibleRows.empty())AppendMenuW(menu,MF_STRING|MF_GRAYED,0,L"暂无设备");
+        for(auto i : visibleRows) {
+            const auto& item=fleet.devices[i]; const auto& d=item.device;
+            auto label=wide(item.displayName()+"   "+d.serial+(d.state=="device"?"":"  ["+d.state+"]"));
+            for(size_t at=0; (at=label.find(L'&',at))!=label.npos; at+=2) label.insert(at,1,L'&');
+            AppendMenuW(menu,MF_STRING|(d.serial==state.selected?MF_CHECKED:0),1000+serials.size(),label.c_str());
+            serials.push_back(d.serial);
+        }
         POINT p;GetCursorPos(&p);const int chosen=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,window,nullptr);
-        DestroyMenu(menu);if(chosen>=1000&&chosen<1000+static_cast<int>(devices.size())){monitor.select(devices[chosen-1000].serial);page=1;}
+        DestroyMenu(menu);if(chosen>=1000&&chosen<1000+static_cast<int>(serials.size())){monitor.select(serials[chosen-1000]);page=1;}
     }
     void action(int id){
         if(clearConfirmation){
@@ -1008,6 +1010,7 @@ public:
         if(id>=10&&id<=12){page=id-10;scroll=0;focus=0;hover=0;}
         if(id==20)monitor.refresh();
         if(id==21)devicesMenu();
+        if(id==22)prefneko::ui::manageDevices(window,monitor);
         if(id==30){if(page==0)monitor.pauseAll(!fleet.allPaused);else monitor.pause(state.selected,!state.paused);}
         if(id==31)exportFile(state.selected,page==0);
         if(id==32||id==33)monitor.enableGpuBandwidth(state.selected,!state.gpuBandwidthEnabled);
@@ -1137,7 +1140,13 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         }
         if(app->page==2&&(wp==VK_DOWN||wp==VK_UP)){app->scroll=std::max(0,app->scroll+(wp==VK_DOWN?1:-1));app->invalidate();return 0;}
         break;
-    case WM_CLOSE:if(app->clearConfirmation)app->closeClearConfirmation(false);else DestroyWindow(hwnd);return 0;
+    case WM_CLOSE:
+        // Custom caption, Alt+F4 and the system menu all converge here.
+        if (!IsWindowEnabled(hwnd)) return 0; // Native modal owner; X/Esc cancels that dialog.
+        if (app->clearConfirmation) app->closeClearConfirmation(false);
+        else if (app->monitor.close() || (prefneko::ui::confirmExit(hwnd) && app->monitor.close(true)))
+            DestroyWindow(hwnd);
+        return 0;
     case WM_DESTROY:KillTimer(hwnd,timerId);PostQuitMessage(0);return 0;
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
