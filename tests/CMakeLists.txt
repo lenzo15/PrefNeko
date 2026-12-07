@@ -4,6 +4,7 @@ foreach(name IN ITEMS metrics_test gpu_bandwidth_test jank_test device_info_test
     add_test(NAME ${name} COMMAND ${name})
     set_tests_properties(${name} PROPERTIES LABELS "unit")
 endforeach()
+target_include_directories(gpu_bandwidth_test PRIVATE "${PROJECT_SOURCE_DIR}/android/src")
 
 if(NOT WIN32)
     return()

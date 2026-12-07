@@ -43,7 +43,7 @@ int main(int argc,char** argv){
         const auto path=std::filesystem::absolute(argv[1]);
         check(path.filename()=="adb.exe"&&std::filesystem::is_regular_file(path),"isolated fake adb exists");
         std::filesystem::current_path(path.parent_path());
-        set("PREFNEKO_FAKE_DEVICES","AB");
+        set("PREFNEKO_FAKE_DEVICES","AB");set("PREFNEKO_FAKE_KGSL_FAULT",nullptr);
         std::filesystem::remove(log);std::filesystem::remove(commands);
         set("PREFNEKO_FAKE_GPU_LOG",log.string().c_str());
         set("PREFNEKO_FAKE_COMMAND_LOG",commands.c_str());
@@ -102,7 +102,7 @@ int main(int argc,char** argv){
             until([&]{return get(fleet,"A").gpuBandwidth.has_value();},"GPU sampling on A");
             check(!get(fleet,"B").gpuBandwidthEnabled&&read(log).find("B GPU")==std::string::npos,"GPU opt-in is per device");
             fleet.enableGpuBandwidth("B",true);
-            until([&]{return get(fleet,"B").gpuBandwidth.has_value();},"GPU sampling on B concurrently");
+            until([&]{return get(fleet,"B").gpuBandwidth.has_value();},"KGSL-only B samples concurrently with Mali A");
             check(get(fleet,"A").gpuBandwidth->readGBs==1&&get(fleet,"B").gpuBandwidth->readGBs==2,"GPU samples stay on their device");
 
             fleet.pause("A",true);
@@ -241,6 +241,17 @@ int main(int argc,char** argv){
             until([&]{return get(restarted,"A").online&&get(restarted,"B").online;},"restart discovers devices");
             std::this_thread::sleep_for(1500ms);
             check(restarted.state().pending==2&&restarted.samples().empty()&&std::filesystem::file_size(commands)==oldCommands,"restart always defaults to no sampling");
+            set("PREFNEKO_FAKE_KGSL_FAULT","gap");
+            restarted.enableGpuBandwidth("B",true);restarted.pause("B",false);
+            until([&]{return get(restarted,"B").gpuBandwidthStatus.find("不连续")!=std::string::npos;},
+                  "counter discontinuity is a missing window");
+            check(!get(restarted,"B").gpuBandwidth,"gap is never zero");
+            set("PREFNEKO_FAKE_KGSL_FAULT",nullptr);
+            until([&]{return get(restarted,"B").gpuBandwidth.has_value();},"sampling resumes after a gap");
+            set("PREFNEKO_FAKE_KGSL_FAULT","denied");
+            until([&]{return get(restarted,"B").gpuBandwidthStatus.find("Permission denied")!=std::string::npos;},
+                  "KGSL policy error reaches the monitor");
+            check(!get(restarted,"B").gpuBandwidth,"KGSL failure is not a zero bandwidth sample");
         }
         std::filesystem::remove(log);std::filesystem::remove(csv);std::filesystem::remove(singleCsv);std::filesystem::remove(commands);std::filesystem::remove(metadata);
         std::cout<<"PASS fleet shutdown; elapsed "<<std::chrono::duration<double>(Clock::now()-start).count()<<"s\n";

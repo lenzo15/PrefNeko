@@ -4,6 +4,7 @@
 #include "gpu_bandwidth_adb.hpp"
 #include "metrics.hpp"
 #include <algorithm>
+#include <sstream>
 
 namespace prefneko {
 namespace {
@@ -46,12 +47,18 @@ bool GpuBandwidthProbe::prepare(const std::string& serial, std::stop_token stop)
     if (!std::filesystem::is_regular_file(helper)) {
         error_ = "缺少 tools/android/arm64-v8a/prefneko-gpu"; return false;
     }
-    const auto probe = adb_.shell(serial, "if [ -e /dev/mali0 ]; then getprop ro.product.cpu.abilist; else echo NO_MALI; fi", stop);
+    const auto probe = adb_.shell(serial,
+        "if [ -e /dev/mali0 ]; then echo MALI; elif [ -e /dev/kgsl-3d0 ]; then echo KGSL; "
+        "else echo NONE; fi; getprop ro.product.cpu.abilist", stop);
     if (!probe.ok) { error_ = "GPU 检测失败：ADB 连接中断或超时"; return false; }
-    if (probe.text.find("NO_MALI") != std::string::npos) {
-        error_ = "暂不支持此 GPU：当前采集器仅支持 Arm Mali / Immortalis"; return false;
+    std::istringstream info(probe.text);
+    std::string driver, abis;
+    info >> driver >> abis;
+    if (driver != "MALI" && driver != "KGSL") {
+        error_ = "未检测到可访问的 Mali 或 Adreno KGSL 驱动节点"; return false;
     }
-    if (probe.text.find("arm64-v8a") == std::string::npos) {
+    kgsl_ = driver == "KGSL";
+    if (("," + abis + ",").find(",arm64-v8a,") == std::string::npos) {
         error_ = "暂不支持此设备 ABI，需要 arm64-v8a"; return false;
     }
     const auto folder = adb_.shell(serial, "mktemp -d /data/local/tmp/prefneko-gpu.XXXXXX", stop);
@@ -71,9 +78,15 @@ bool GpuBandwidthProbe::prepare(const std::string& serial, std::stop_token stop)
     return true;
 }
 std::optional<perf::GpuBandwidth> GpuBandwidthProbe::sample(std::stop_token stop) {
+    windowGap_ = false;
     if (remote_.empty()) return {};
     const auto result = adb_.shell(serial_, "echo $$ > " + perf::shellQuote(remote_ + "/pid") +
-        "; exec " + perf::shellQuote(remote_ + "/probe"), stop);
+        "; exec " + perf::shellQuote(remote_ + "/probe") + (kgsl_ ? " --kgsl" : ""), stop);
+    if (!result.ok && kgsl_ && trim(result.text) == "GPUBW_GAP KGSL counter discontinuity") {
+        windowGap_ = true;
+        error_ = "KGSL 计数器不连续（可能休眠或重置）；当前窗口无效，等待下次采样";
+        return {};
+    }
     auto value = result.ok ? perf::gpuBandwidth(result.text) : std::nullopt;
     if (!value) {
         error_ = "GPU 计数器不可用：驱动不支持、权限受限或连接中断";
@@ -82,7 +95,7 @@ std::optional<perf::GpuBandwidth> GpuBandwidthProbe::sample(std::stop_token stop
             auto detail = result.text.substr(at + 12, 180);
             std::replace(detail.begin(), detail.end(), '\r', ' ');
             std::replace(detail.begin(), detail.end(), '\n', ' ');
-            error_ += " (" + detail + ")";
+            error_ = "GPU 计数器不可用：" + trim(detail);
         }
     }
     return value;

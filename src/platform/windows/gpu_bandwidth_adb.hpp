@@ -15,9 +15,11 @@ public:
     std::optional<perf::GpuBandwidth> sample(std::stop_token stop);
     void reset();
     const std::string& error() const { return error_; }
+    bool windowGap() const { return windowGap_; }
 private:
     Adb adb_;
     std::string serial_, remote_, error_;
+    bool kgsl_ = false, windowGap_ = false;
 };
 std::filesystem::path gpuHelperPath();
 }

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 
@@ -21,9 +22,13 @@ double value(const hwcpipe::counter_sample& v) {
         ? static_cast<double>(v.value.uint64) : v.value.float64;
 }
 }
-int main() {
+int sampleAdrenoGbif();
+
+int main(int argc, char** argv) {
     // Also bounds the device process if the ADB host disconnects or is cancelled.
     alarm(4);
+    if (argc == 2 && std::string_view(argv[1]) == "--kgsl") return sampleAdrenoGbif();
+    if (argc != 1) return fail("Unknown GPU counter backend");
     hwcpipe::gpu gpu(0);
     if (!gpu) return fail("Mali GPU unavailable or driver access denied");
     if (!gpu.bus_width() || gpu.bus_width() % 8) return fail("Invalid GPU bus width");
