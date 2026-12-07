@@ -6,7 +6,6 @@
 namespace prefneko {
 struct SavedDevice {
     std::string serial, model, alias;
-    bool hidden{};
 };
 
 // Desktop-only, per-user metadata. Samplers and sample histories never enter this API.

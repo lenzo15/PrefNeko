@@ -12,7 +12,8 @@
 
 namespace prefneko {
 namespace {
-constexpr std::string_view header = "PrefNeko devices 1";
+constexpr std::string_view header = "PrefNeko devices 2";
+constexpr std::string_view legacyHeader = "PrefNeko devices 1";
 constexpr size_t maxFile = 4 * 1024 * 1024, maxDevices = 4096;
 bool field(std::string_view s) {
     // UTF-8 TSV: no control characters (including delimiters) or embedded NULs.
@@ -59,12 +60,17 @@ std::vector<SavedDevice> DeviceStore::load() {
             std::string line;
             std::vector<SavedDevice> records;
             std::set<std::string> seen;
-            if (std::getline(rows, line) && line == header) {
+            if (std::getline(rows, line) && (line == header || line == legacyHeader)) {
+                const bool legacy = line == legacyHeader;
                 while (std::getline(rows, line)) {
-                    size_t a = line.find('\t'), b = line.find('\t', a + 1), c = line.find('\t', b + 1);
-                    if (a == line.npos || b == line.npos || c == line.npos || c+2 != line.size() ||
-                        (line.back() != '0' && line.back() != '1')) break;
-                    SavedDevice d{line.substr(0,a), line.substr(a+1,b-a-1), line.substr(b+1,c-b-1), line.back()=='1'};
+                    if (legacy) {
+                        // v1 ended each row with a hidden flag. Validate and discard it.
+                        if (!line.ends_with("\t0") && !line.ends_with("\t1")) break;
+                        line.resize(line.size()-2);
+                    }
+                    const auto a = line.find('\t'), b = line.find('\t', a + 1);
+                    if (a == line.npos || b == line.npos) break;
+                    SavedDevice d{line.substr(0,a), line.substr(a+1,b-a-1), line.substr(b+1)};
                     if (records.size() >= maxDevices || !valid(d) || !seen.insert(d.serial).second) break;
                     records.push_back(std::move(d));
                 }
@@ -81,7 +87,7 @@ void DeviceStore::save(const std::vector<SavedDevice>& records) const {
     std::string bytes(header); bytes += '\n';
     for (const auto& d : records) {
         if (!valid(d)) throw std::runtime_error("设备名称或 ID 过长，或含有不支持的字符");
-        bytes += d.serial + '\t' + d.model + '\t' + d.alias + '\t' + (d.hidden ? "1\n" : "0\n");
+        bytes += d.serial + '\t' + d.model + '\t' + d.alias + '\n';
         if (bytes.size() > maxFile) throw std::runtime_error("本地设备列表超过大小限制");
     }
     // Unique, same-directory temporary; the previous complete file survives a failed save.

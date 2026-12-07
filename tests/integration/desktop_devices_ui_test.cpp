@@ -91,19 +91,23 @@ struct App {
     int right() const {
         RECT r{}; GetClientRect(main,&r); return MulDiv(r.right,96,GetDpiForWindow(main))-28;
     }
-    enum CardButton { rename, hide, forget };
+    enum CardButton { rename, forget };
     void firstCard(CardButton btn) {
         const int content=right()-246, width=content>=760?(content-18)/2:content;
-        clickMain(246+width-(btn==rename?164:btn==hide?100:42),279);
+        clickMain(246+width-(btn==rename?96:42),279);
         noDialog();
     }
-    void toggleHidden() { clickMain(right()-80,191); noDialog(); }
     void acceptEdit() { clickMain(right()-52,191); noDialog(); }
     void cancelEdit() { clickMain(right()-132,191); noDialog(); }
     HWND editor() const {
         auto child=GetDlgItem(main,IDC_DEVICE_NAME);
         check(child && GetParent(child)==main && IsWindowVisible(child),"rename uses a visible edit inside overview");
         return child;
+    }
+    std::wstring draft() const {
+        wchar_t value[81]{};
+        SendMessageW(editor(),WM_GETTEXT,81,reinterpret_cast<LPARAM>(value));
+        return value;
     }
     void noDialog() const {
         check(IsWindowEnabled(main),"device management must not disable main window");
@@ -146,11 +150,14 @@ int wmain(int argc,wchar_t** argv) {
         SetEnvironmentVariableW(L"PREFNEKO_FAKE_SAME_MODEL",nullptr);
         SetEnvironmentVariableW(L"PREFNEKO_FAKE_UNAUTHORIZED",nullptr);
         SetEnvironmentVariableW(L"PREFNEKO_FAKE_SLOW",nullptr);
+        fs::create_directories(fx.config.parent_path());
+        std::ofstream(fx.config,std::ios::binary) << "PrefNeko devices 1\nA\tSimulated A\t旧设备别名\t1\n";
         Desktop privateDesktop;
         {
             App app(fx,privateDesktop); app.ready(fx);
             const auto original=fx.saved();
             app.firstCard(App::rename);
+            check(app.draft()==L"旧设备别名","v1 device is directly visible and retains its alias");
             SendMessageW(app.editor(),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"未提交"));
             app.cancelEdit();
             check(!GetDlgItem(app.main,IDC_DEVICE_NAME) && fx.saved()==original,"cancel drops only the inline draft");
@@ -158,27 +165,12 @@ int wmain(int argc,wchar_t** argv) {
             SendMessageW(app.editor(),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"桌面 A"));
             SendMessageW(app.main,WM_TIMER,1,0); // discovery refresh must not replace typed text
             app.acceptEdit();
-            until([&]{return fx.saved().find("A\tSimulated A\t桌面 A\t0")!=std::string::npos;},"confirmed rename on A");
-            app.firstCard(App::hide);
-            until([&]{return fx.saved().find("桌面 A\t1")!=std::string::npos;},"hidden A");
-            app.firstCard(App::rename);
-            check(SendMessageW(app.editor(),WM_GETTEXTLENGTH,0,0)==0,"hidden A removed from default cards; B has no alias");
-            PostMessageW(app.editor(),WM_KEYDOWN,VK_ESCAPE,0);
-            until([&]{return !GetDlgItem(app.main,IDC_DEVICE_NAME);},"Escape cancels rename");
-            app.firstCard(App::hide); // all cards are hidden; recovery must still be reachable
-            check(fx.saved().find("B\tSimulated B\t\t1")!=std::string::npos,"hide last visible card");
-            app.toggleHidden(); // reveal A's card without restoring it
-            app.firstCard(App::hide);
-            until([&]{return fx.saved().find("桌面 A\t0")!=std::string::npos;},"restored A");
-            app.toggleHidden(); // return to normal cards
+            until([&]{return fx.saved().find("A\tSimulated A\t桌面 A\n")!=std::string::npos;},"confirmed rename on A");
             app.clickMain(95,315); // A's sidebar row -> per-device detail
             SendMessageW(app.main,WM_KEYDOWN,VK_SPACE,0);
             std::this_thread::sleep_for(2500ms);
             SendMessageW(app.main,WM_KEYDOWN,VK_SPACE,0); // pause A; B has no samples
             app.clickMain(131,261); app.noDialog(); // shortcut navigates back to the overview
-            app.firstCard(App::hide);
-            until([&]{return fx.saved().find("桌面 A\t1")!=std::string::npos;},"hide paused A");
-            app.toggleHidden();
             app.firstCard(App::forget);
             const int dpi=GetDpiForWindow(app.main);
             const auto confirmPoint=MAKELPARAM(MulDiv(app.right()-52,dpi,96),MulDiv(191,dpi,96));
@@ -188,19 +180,23 @@ int wmain(int argc,wchar_t** argv) {
             check(fx.saved().find("桌面 A")!=std::string::npos,"cancel inline delete preserves device");
             RECT client{}; GetClientRect(app.main,&client);
             app.clickMain(MulDiv(client.right,96,GetDpiForWindow(app.main))-23,15);
-            auto exit=app.window(L"关闭 PrefNeko？","caption close must detect hidden paused history");
+            auto exit=app.window(L"关闭 PrefNeko？","caption close must detect paused history");
             safeDefault(exit); PostMessageW(exit,WM_CLOSE,0,0); closed(exit);
             PostMessageW(app.main,WM_SYSCOMMAND,SC_CLOSE,0); exit=app.window(L"关闭 PrefNeko？","system close after cancel preserves history");
             press(exit,IDOK); app.exited();
         }
         {
             App app(fx,privateDesktop); app.ready(fx);
-            app.toggleHidden(); app.firstCard(App::forget);
+            app.firstCard(App::rename);
+            check(app.draft()==L"桌面 A","saved device and alias survive restart");
+            PostMessageW(app.editor(),WM_KEYDOWN,VK_ESCAPE,0);
+            until([&]{return !GetDlgItem(app.main,IDC_DEVICE_NAME);},"Escape cancels rename");
+            app.firstCard(App::forget);
             app.acceptEdit();
             until([&]{return fx.saved().find("桌面 A")==std::string::npos;},"confirmed deletion on overview");
             check(fx.saved().find("B\tSimulated B")!=std::string::npos,"forget only the confirmed serial");
             PostMessageW(app.main,WM_CLOSE,0,0); app.exited(); // no session histories restored
         }
-        std::cout<<"PASS private Windows desktop, fake ADB, inline overview actions without dialogs, protected exit\n"; return 0;
+        std::cout<<"PASS private Windows desktop, fake ADB, v1 catalog compatibility, inline overview actions without dialogs, protected exit\n"; return 0;
     } catch (const std::exception& e) { std::cerr<<"FAIL "<<e.what()<<'\n'; return 1; }
 }

@@ -37,6 +37,13 @@ int main() {
                                                               "-" + std::to_string(GetTickCount64()))};
         check(std::filesystem::create_directory(temp.path), "create isolated test directory");
         auto file = temp.path / "devices.tsv";
+        devices("-");
+        {
+            MonitorFleet empty({},file);
+            check(empty.state().devices.empty() && empty.state().detail.selected.empty() && empty.close(), "empty catalog");
+        }
+        // Both values of the v1 flag are accepted, neither filters a device.
+        std::ofstream(file,std::ios::binary) << "PrefNeko devices 1\nA\tModel\t旧名 A\t1\nB\tModel\t旧名 B\t0\n";
         devices("AB");
         SetEnvironmentVariableA("PREFNEKO_FAKE_SAME_MODEL", "1");
         SetEnvironmentVariableA("PREFNEKO_FAKE_UNAUTHORIZED", nullptr);
@@ -45,24 +52,27 @@ int main() {
             MonitorFleet fleet("A", file);
             until([&]{return fleet.state(false).connected == 2;}, "discover both devices");
             check(row(fleet,"A").device.model == row(fleet,"B").device.model, "identical models");
+            check(fleet.state().detail.devices.size()==2 && fleet.state().detail.selected=="A" &&
+                  row(fleet,"A").alias=="旧名 A" && row(fleet,"B").alias=="旧名 B","all legacy devices and aliases loaded");
             check(fleet.renameDevice("A","实验 📱") && fleet.renameDevice("B","实验 📱"), "identical UTF-8 aliases");
+            const auto model = row(fleet,"A").device.model;
+            check(bytes(file)=="PrefNeko devices 2\nA\t"+model+"\t实验 📱\nB\t"+model+"\t实验 📱\n","save only serial, model and alias");
             fleet.pause("A",false);
             until([&]{return row(fleet,"A").state.sampleCount > 0;}, "first sample");
-            check(fleet.setHidden("A",true) && fleet.state().detail.selected == "B", "hidden selection falls back");
-            fleet.select("A");
-            check(fleet.state().detail.selected == "B" && fleet.state().detail.devices.size() == 1, "hidden cannot be selected");
+            fleet.select("B");
+            check(fleet.state().detail.selected == "B", "select independent B");
             const auto first = fleet.samples("A").front().monotonic;
             const auto count = row(fleet,"A").state.sampleCount;
-            check(!fleet.close(), "hidden running data prompts even viewing empty B");
+            check(!fleet.close(), "running data prompts even viewing empty B");
             until([&]{return row(fleet,"A").state.sampleCount > count;}, "cancel changes neither sampling nor history");
             fleet.pause("A",true);
             devices("B"); fleet.refresh();
             until([&]{return row(fleet,"A").device.state == "offline";}, "A offline");
-            check(!fleet.close() && fleet.samples("A").front().monotonic == first, "stopped hidden offline history protected");
+            check(!fleet.close() && fleet.samples("A").front().monotonic == first, "stopped offline history protected");
             check(fleet.renameDevice("B","另一个") && row(fleet,"A").alias == "实验 📱", "rename scoped by ID");
             devices("AB"); fleet.refresh();
             until([&]{return row(fleet,"A").device.state == "device";}, "rediscover A");
-            check(fleet.state(false).devices.size()==2 && row(fleet,"A").hidden && row(fleet,"A").alias=="实验 📱" &&
+            check(fleet.state(false).devices.size()==2 && row(fleet,"A").alias=="实验 📱" &&
                   fleet.samples("A").front().monotonic == first, "rediscovery preserves settings and histories");
             const auto settings = bytes(file);
             const auto csv = temp.path/"samples.csv";
@@ -75,10 +85,9 @@ int main() {
         {
             MonitorFleet fleet("A", file);
             until([&]{return row(fleet,"B").state.online;}, "restart");
-            check(row(fleet,"A").device.state=="offline" && row(fleet,"A").hidden &&
+            check(row(fleet,"A").device.state=="offline" && fleet.state().detail.devices.size()==2 &&
                   row(fleet,"A").alias=="实验 📱" && row(fleet,"B").alias=="另一个" &&
                   fleet.samples().empty() && !row(fleet,"A").state.samplingStarted, "restart restores metadata only");
-            check(fleet.setHidden("A",false) && fleet.state().detail.devices.size()==2, "restore from manager");
             devices("AB"); fleet.refresh();
             until([&]{return row(fleet,"A").state.online;}, "reconnect restored A");
             fleet.pause("B",false);
@@ -93,7 +102,7 @@ int main() {
             until([&]{return row(fleet,"D").state.online;}, "observe A disconnected");
             devices("ABCD"); fleet.refresh();
             until([&]{return row(fleet,"A").state.online;}, "A newly connected");
-            check(row(fleet,"A").alias.empty() && !row(fleet,"A").hidden && !row(fleet,"A").state.samplingStarted &&
+            check(row(fleet,"A").alias.empty() && !row(fleet,"A").state.samplingStarted &&
                   fleet.samples("A").empty() && !fleet.samples("B").empty(), "fresh A and independent B");
             {
                 MonitorFleet reader({},file); // Writer lock prevents two instances clobbering a catalog.
@@ -105,11 +114,12 @@ int main() {
         devices("-");
         {
             MonitorFleet fleet({},file);
-            check(row(fleet,"B").device.serial.empty() && !row(fleet,"A").hidden, "deletion and restoration survive restart");
+            check(row(fleet,"B").device.serial.empty() && row(fleet,"A").device.serial=="A", "deletion survives restart and other entries remain");
             check(fleet.close(), "no data exits without confirmation");
         }
         for (const std::string invalid : {"PrefNeko devices 0\n", "PrefNeko devices 1\nA\tModel\tOld\t1\nbad\n",
-                                          "PrefNeko devices 1\nA\tM\t\t0"}) {
+                                          "PrefNeko devices 1\nA\tM\t\t0", "PrefNeko devices 1\nA\tM\tOld\t2\n",
+                                          "PrefNeko devices 2\nA\tM\tOld\t1\n", "PrefNeko devices 2\nA\tM\n"}) {
             std::ofstream(file,std::ios::binary|std::ios::trunc) << invalid;
             devices("B");
             MonitorFleet fleet({},file);

@@ -13,7 +13,6 @@ struct DeviceOverview {
     State state; // Only the latest sample; sampleCount counts all retained records.
     DeviceInfoState info;
     std::string alias;
-    bool hidden{};
     const std::string& displayName() const { return alias.empty() ? device.model : alias; }
 };
 struct FleetState {
@@ -43,7 +42,6 @@ public:
     void enableGpuBandwidth(const std::string& serial, bool enabled);
     void refresh();
     bool renameDevice(const std::string& serial, std::string alias);
-    bool setHidden(const std::string& serial, bool hidden);
     bool forget(const std::string& serial); // Caller must confirm loss of this device's session.
     // Returns false without changing anything if any retained sample needs confirmation.
     bool close(bool discardSamples = false);
@@ -53,7 +51,6 @@ private:
     struct Entry {
         Device device;
         std::string alias;
-        bool hidden{};
         std::unique_ptr<Monitor> monitor;
         std::unique_ptr<DeviceInfoProbe> info;
         bool paused = true; // Every newly discovered device waits for explicit Start.
@@ -61,7 +58,7 @@ private:
         bool gpuEnabled{}; // Only explicit per-device opt-in can set this.
     };
     void discover(std::stop_token stop);
-    void chooseVisibleLocked();
+    void chooseDeviceLocked();
     bool saveLocked(const std::string& omit = {});
     std::unique_ptr<DeviceStore> store_;
     std::string settingsError_;

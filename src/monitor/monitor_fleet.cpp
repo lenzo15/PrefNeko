@@ -17,11 +17,9 @@ MonitorFleet::MonitorFleet(std::string selected, std::optional<std::filesystem::
         for (auto& d : store_->load()) {
             auto& entry = entries_[d.serial];
             entry.device = {d.serial, std::move(d.model), "offline"};
-            entry.alias = std::move(d.alias); entry.hidden = d.hidden;
+            entry.alias = std::move(d.alias);
         }
         settingsError_ = store_->readOnlyReason();
-        // A stored hidden device must never become the initial detail view.
-        if (entries_.contains(selected_) && entries_.at(selected_).hidden) chooseVisibleLocked();
     }
     discovery_ = std::jthread([this](std::stop_token stop) { discover(stop); });
 }
@@ -94,7 +92,7 @@ void MonitorFleet::discover(std::stop_token stop) {
                 catch (const std::exception& e) { error_ = e.what(); }
             }
         }
-        chooseVisibleLocked();
+        chooseDeviceLocked();
         if (dirty) saveLocked();
         for (auto& [serial, entry] : entries_) if (entry.info) entry.info->setOnline(entry.device.state == "device");
         changed_.wait_for(lock, stop, 2s, [&] { return generation != generation_; });
@@ -134,20 +132,18 @@ FleetState MonitorFleet::state(bool includeSelectedHistory) const {
         // Keep overview updates bounded regardless of number/length of sessions.
         if (snapshot.history.size() > 1) snapshot.history.erase(snapshot.history.begin(), snapshot.history.end() - 1);
         snapshot.devices.clear();
-        if (!entry.hidden) devices.push_back(entry.device);
+        devices.push_back(entry.device);
         result.devices.push_back({entry.device, std::move(snapshot), entry.info ? entry.info->state() : DeviceInfoState{},
-                                  entry.alias, entry.hidden});
+                                  entry.alias});
     }
     result.allPaused = result.connected == result.paused + result.pending;
     result.detail.devices = std::move(devices);
     return result;
 }
-void MonitorFleet::chooseVisibleLocked() {
-    auto it = entries_.find(selected_);
-    // Keep an explicit --serial target that has not connected yet.
-    if (!selected_.empty() && (it == entries_.end() || !it->second.hidden)) return;
-    selected_.clear();
-    for (const auto& [serial, e] : entries_) if (!e.hidden) {
+void MonitorFleet::chooseDeviceLocked() {
+    // Keep an explicit --serial target even when it hasn't connected yet.
+    if (!selected_.empty()) return;
+    for (const auto& [serial, e] : entries_) {
         if (selected_.empty()) selected_ = serial;
         if (e.device.state == "device") { selected_ = serial; break; }
     }
@@ -157,7 +153,7 @@ bool MonitorFleet::saveLocked(const std::string& omit) {
     try {
         std::vector<SavedDevice> rows;
         for (const auto& [serial, e] : entries_) if (serial != omit)
-            rows.push_back({serial, e.device.model, e.alias, e.hidden});
+            rows.push_back({serial, e.device.model, e.alias});
         store_->save(rows); settingsError_.clear(); return true;
     } catch (const std::exception& e) { settingsError_ = e.what(); return false; }
 }
@@ -168,14 +164,6 @@ bool MonitorFleet::renameDevice(const std::string& serial, std::string alias) {
     it->second.alias.swap(alias);
     if (saveLocked()) return true;
     it->second.alias.swap(alias); return false;
-}
-bool MonitorFleet::setHidden(const std::string& serial, bool hidden) {
-    std::lock_guard lock(mutex_);
-    auto it = entries_.find(serial);
-    if (it == entries_.end()) return false;
-    auto previous = std::exchange(it->second.hidden, hidden);
-    if (!saveLocked()) { it->second.hidden = previous; return false; }
-    chooseVisibleLocked(); return true;
 }
 bool MonitorFleet::forget(const std::string& serial) {
     Entry retired;
@@ -191,13 +179,13 @@ bool MonitorFleet::forget(const std::string& serial) {
         if (serial == selected_) selected_.clear();
         if (retired.monitor) retired.monitor->requestStop();
         if (retired.info) retired.info->requestStop();
-        chooseVisibleLocked();
+        chooseDeviceLocked();
     }
     changed_.notify_all(); return true;
 }
 void MonitorFleet::select(const std::string& serial) {
     std::lock_guard lock(mutex_);
-    if (auto it = entries_.find(serial); it != entries_.end() && !it->second.hidden) selected_ = serial;
+    if (entries_.contains(serial)) selected_ = serial;
 }
 void MonitorFleet::pause(const std::string& serial, bool paused) {
     std::lock_guard lock(mutex_);

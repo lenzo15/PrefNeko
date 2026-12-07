@@ -54,15 +54,12 @@ public:
     prefneko::MonitorFleet monitor;
     prefneko::State state;
     prefneko::FleetState fleet;
-    std::vector<std::size_t> visibleRows; // Indices into the current fleet snapshot.
-    std::vector<std::size_t> homeRows; // May also show hidden cards, never exposes them to the sidebar/detail picker.
-    bool showHidden{};
     enum class EditMode { none, rename, forget };
     EditMode editMode = EditMode::none;
     std::string editSerial; // Frozen when a card is clicked, not the currently selected sampler.
     HWND aliasInput{};
     HFONT aliasFont{};
-    static constexpr int hiddenToggle=23, editCancel=24, editCommit=25, editField=26;
+    static constexpr int editCancel=24, editCommit=25, editField=26;
     static constexpr float homeViewport=224;
     struct DeviceAction { std::string serial; int kind; };
     std::map<int, DeviceAction> deviceActions;
@@ -96,7 +93,7 @@ public:
     static constexpr int clearCancel=90, clearConfirm=91;
     int modalPressed{}, managementPressed{};
     bool isManagementAction(int id) const {
-        if(id>=hiddenToggle && id<=editField)return true;
+        if(id>=editCancel && id<=editField)return true;
         const auto it=deviceActions.find(id);
         return it!=deviceActions.end() && it->second.kind>=5;
     }
@@ -113,7 +110,7 @@ public:
     float pageScroll() const { return page==0 ? homeScroll : overviewScroll; }
     float overviewBottom() const {
         if(page==0) {
-            const auto rows=(homeRows.size()+homeColumns()-1)/homeColumns();
+            const auto rows=(fleet.devices.size()+homeColumns()-1)/homeColumns();
             return homeViewport+4+static_cast<float>(std::max<std::size_t>(1,rows))*266-18;
         }
         return 550.f+2*overviewChartHeight()+gpuPanelHeight()+18;
@@ -121,12 +118,6 @@ public:
     float overviewScrollMax() const { return std::max(0.f,overviewBottom()-(h-42)); }
     void syncState() {
         fleet=monitor.state(page!=0);
-        visibleRows.clear();
-        homeRows.clear();
-        for (std::size_t i=0; i<fleet.devices.size(); ++i) {
-            if (!fleet.devices[i].hidden) visibleRows.push_back(i);
-            if (!fleet.devices[i].hidden || showHidden) homeRows.push_back(i);
-        }
         auto next=std::move(fleet.detail);
         if(next.selected.empty() && !lastDevice.empty()) page=0;
         if(next.selected!=lastDevice || next.session!=lastSession) {
@@ -354,8 +345,8 @@ public:
         icon(6,178,deviceHeaderTop+4,hover==20?purple:muted,14); hit(20,rect(169,deviceHeaderTop-4,32,30),L"刷新所有设备");
         float y=deviceListTop;
         const auto visible=static_cast<std::size_t>(std::clamp(static_cast<int>((h-deviceListTop-142)/76),1,6));
-        for(std::size_t i=0;i<visibleRows.size()&&i<visible;++i,y+=76) {
-            const auto& item=fleet.devices[visibleRows[i]];const auto& d=item.device;
+        for(std::size_t i=0;i<fleet.devices.size()&&i<visible;++i,y+=76) {
+            const auto& item=fleet.devices[i];const auto& d=item.device;
             const bool active=d.serial==state.selected&&page!=0;
             const int id=deviceAction(d.serial,0);
             const auto r=rect(14,y,side-28,65);
@@ -367,8 +358,8 @@ public:
             dot(183,y+20,3,!item.state.online||!item.state.samplingStarted?muted:item.state.paused?amber:teal);
             hit(id,r,wide(d.serial+" · "+d.state).c_str());
         }
-        if(visibleRows.empty()) text(fleet.devices.empty()?L"暂无设备":L"所有设备均已隐藏",rect(28,deviceListTop+4,160,30),12,muted);
-        if(visibleRows.size()>visible) { text(L"全部设备  ›",rect(28,y,150,30),12,purple); hit(21,rect(22,y,170,30)); }
+        if(fleet.devices.empty()) text(L"暂无设备",rect(28,deviceListTop+4,160,30),12,muted);
+        if(fleet.devices.size()>visible) { text(L"全部设备  ›",rect(28,y,150,30),12,purple); hit(21,rect(22,y,170,30)); }
         line(22,h-78,side-22,h-78,lineColor);
         dot(30,h-48,3.5f,fleet.connected?teal:amber);
         text(fleet.connected?std::to_wstring(fleet.connected)+L" 台在线 · "+std::to_wstring(fleet.sampling)+L" 台采样":L"等待连接",
@@ -431,11 +422,7 @@ public:
         const float right=x+content;
         if(editMode==EditMode::none){
             text(L"设备列表",rect(x+2,170,88,42),15,ink,true);
-            text(L"在卡片上管理名称与可见性",rect(x+90,171,content-280,40),11,muted);
-            const auto count=fleet.devices.size()-visibleRows.size();
-            compactButton(hiddenToggle,rect(right-166,177,166,29),
-                (showHidden?L"收起已隐藏设备（":L"显示已隐藏设备（")+std::to_wstring(count)+L"）",
-                showHidden,count>0||showHidden);
+            text(L"在卡片上重命名或删除本地设备",rect(x+90,171,content-110,40),11,muted);
             return;
         }
         round(rect(x,165,content,52),9,white);round(rect(x,165,content,52),9,lineColor,true);
@@ -450,34 +437,33 @@ public:
     }
     void home(float x,float content) {
         const float top=homeViewport+4-homeScroll;
-        if(homeRows.empty()) {
+        if(fleet.devices.empty()) {
             card(rect(x,top,content,248));
             icon(1,x+content/2-10,top+40,purple,24);
-            text(fleet.devices.empty()?L"连接设备后，点击按钮开始采样":L"所有设备均已隐藏",rect(x,top+84,content,30),14,ink,true,DWRITE_TEXT_ALIGNMENT_CENTER);
-            text(fleet.devices.empty()?L"请连接 ADB 设备并允许 USB 调试；GPU 带宽检测默认关闭。":L"点击上方「显示已隐藏设备」，再在卡片上恢复显示。",
+            text(L"连接设备后，点击按钮开始采样",rect(x,top+84,content,30),14,ink,true,DWRITE_TEXT_ALIGNMENT_CENTER);
+            text(L"请连接 ADB 设备并允许 USB 调试；GPU 带宽检测默认关闭。",
                  rect(x,top+122,content,26),11.5f,muted,false,DWRITE_TEXT_ALIGNMENT_CENTER);
             return;
         }
         const int columns=homeColumns();
         const float cw=(content-18*(columns-1))/columns;
-        for(std::size_t i=0;i<homeRows.size();++i) {
-            const auto& item=fleet.devices[homeRows[i]];const auto& s=item.state;
+        for(std::size_t i=0;i<fleet.devices.size();++i) {
+            const auto& item=fleet.devices[i];const auto& s=item.state;
             const float cx=x+static_cast<float>(i%columns)*(cw+18);
             const float cy=top+static_cast<float>(i/columns)*266;
             if(cy+248<homeViewport||cy>h-42)continue;
             card(rect(cx,cy,cw,248));
             icon(1,cx+19,cy+18,purple,18);
             text(wide(item.displayName()),rect(cx+46,cy+12,cw-158,28),13.5f,ink,true);
-            text(wide(item.device.serial),rect(cx+20,cy+41,cw-220,20),10,muted);
-            compactButton(deviceAction(item.device.serial,5),rect(cx+cw-190,cy+39,53,24),L"重命名");
-            compactButton(deviceAction(item.device.serial,6),rect(cx+cw-131,cy+39,61,24),item.hidden?L"恢复显示":L"隐藏");
-            compactButton(deviceAction(item.device.serial,7),rect(cx+cw-64,cy+39,44,24),L"删除");
+            text(wide(item.device.serial),rect(cx+20,cy+41,cw-152,20),10,muted);
+            compactButton(deviceAction(item.device.serial,5),rect(cx+cw-123,cy+39,53,24),L"重命名");
+            compactButton(deviceAction(item.device.serial,6),rect(cx+cw-64,cy+39,44,24),L"删除");
             const bool online=item.device.state=="device";
             const auto status=!online?(item.device.state=="unauthorized"?L"未授权":L"已离线"):
                 !s.samplingStarted?L"未开始":s.paused?L"已暂停":s.online?L"采样中":L"连接中";
             const auto statusColor=!online||!s.samplingStarted?muted:s.paused?amber:s.online?teal:secondary;
             dot(cx+cw-110,cy+26,3,statusColor);
-            text((item.hidden?std::wstring(L"已隐藏 · "):std::wstring{})+status,rect(cx+cw-100,cy+13,90,26),10.5f,statusColor);
+            text(status,rect(cx+cw-100,cy+13,90,26),10.5f,statusColor);
             text(!s.samplingStarted?L"尚未开始采样":s.package.empty()?L"等待前台应用":wide(s.package),rect(cx+20,cy+66,cw-40,24),11.5f,secondary);
             line(cx+20,cy+99,cx+cw-20,cy+99,lineColor);
             const auto* sample=latestFor(s);
@@ -515,8 +501,8 @@ public:
             actionX+=gpuWidth+gap;
             compactButton(deviceAction(item.device.serial,1),rect(actionX,cy+213,startWidth,27),!s.samplingStarted?L"开始采样":s.paused?L"继续":L"暂停");
             actionX+=startWidth+gap;
-            compactButton(deviceAction(item.device.serial,0,1),rect(actionX,cy+213,smallWidth,27),L"详情",false,!item.hidden);
-            if(!item.hidden)hit(deviceAction(item.device.serial,0,2),rect(cx,cy,cw,208));
+            compactButton(deviceAction(item.device.serial,0,1),rect(actionX,cy+213,smallWidth,27),L"详情");
+            hit(deviceAction(item.device.serial,0,2),rect(cx,cy,cw,208));
         }
     }
     const prefneko::DeviceOverview* selectedDeviceInfo() const {
@@ -929,7 +915,7 @@ public:
         for(const auto& item:fleet.devices)
             if(std::find(clearConfirmation->serials.begin(),clearConfirmation->serials.end(),item.device.serial)!=clearConfirmation->serials.end())count+=item.state.sampleCount;
         text(std::to_wstring(count)+L" 条记录",rect(x+dw-146,y+118,108,23),11,secondary,false,DWRITE_TEXT_ALIGNMENT_TRAILING);
-        text(clearConfirmation->all?L"包含隐藏和离线设备，不改变各设备的连接与采样状态。":L"仅影响此设备，其他设备与当前采样状态保持不变。",rect(x+24,y+181,dw-48,22),11,secondary);
+        text(clearConfirmation->all?L"包含离线设备，不改变各设备的连接与采样状态。":L"仅影响此设备，其他设备与当前采样状态保持不变。",rect(x+24,y+181,dw-48,22),11,secondary);
         text(L"建议先导出；正在进行的采样会继续产生新记录。",rect(x+24,y+203,dw-48,20),10.5f,muted);
         button(clearCancel,rect(x+dw-228,y+dh-58,88,34),L"取消");
         button(clearConfirm,rect(x+dw-128,y+dh-58,104,34),clearConfirmation->all?L"清空全部":L"确认清空",-1,true);
@@ -1086,9 +1072,9 @@ public:
     void devicesMenu(){
         HMENU menu=CreatePopupMenu();
         std::vector<std::string> serials; // A native popup pumps timers; freeze its command targets.
-        if(visibleRows.empty())AppendMenuW(menu,MF_STRING|MF_GRAYED,0,L"暂无设备");
-        for(auto i : visibleRows) {
-            const auto& item=fleet.devices[i]; const auto& d=item.device;
+        if(fleet.devices.empty())AppendMenuW(menu,MF_STRING|MF_GRAYED,0,L"暂无设备");
+        for(const auto& item : fleet.devices) {
+            const auto& d=item.device;
             auto label=wide(item.displayName()+"   "+d.serial+(d.state=="device"?"":"  ["+d.state+"]"));
             for(size_t at=0; (at=label.find(L'&',at))!=label.npos; at+=2) label.insert(at,1,L'&');
             AppendMenuW(menu,MF_STRING|(d.serial==state.selected?MF_CHECKED:0),1000+serials.size(),label.c_str());
@@ -1111,7 +1097,6 @@ public:
         if(id==20)monitor.refresh();
         if(id==21)devicesMenu();
         if(id==22){endEdit();page=0;homeScroll=0;}
-        if(id==hiddenToggle){showHidden=!showHidden;homeScroll=0;}
         if(id==editCancel)endEdit();
         if(id==editCommit)commitEdit();
         if(id==editField && aliasInput)SetFocus(aliasInput);
@@ -1133,8 +1118,7 @@ public:
                 if(target.kind==2)monitor.enableGpuBandwidth(target.serial,!item.state.gpuBandwidthEnabled);
                 if(target.kind==3)openClearConfirmation(target.serial,id);
                 if(target.kind==5)beginEdit(item,EditMode::rename);
-                if(target.kind==6){endEdit();monitor.setHidden(target.serial,!item.hidden);}
-                if(target.kind==7)beginEdit(item,EditMode::forget);
+                if(target.kind==6)beginEdit(item,EditMode::forget);
                 break;
             }
         }
