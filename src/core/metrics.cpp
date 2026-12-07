@@ -30,6 +30,39 @@ std::optional<Tick> integer(std::string_view text) {
     return {};
 }
 
+// --latency looks up the exact name (including #id), not the debug record printed by --list.
+std::string_view latencyLayerName(std::string_view line) {
+    constexpr std::string_view wrapper = "RequestedLayerState{";
+    if (!line.starts_with(wrapper)) return line; // Legacy --list already prints the lookup key.
+    if (!line.ends_with('}')) return {};
+    line.remove_prefix(wrapper.size());
+    line.remove_suffix(1);
+    const auto hash = line.rfind('#');
+    if (hash == line.npos) return {};
+    const auto end = line.find_first_not_of("0123456789", hash + 1);
+    if (hash + 1 == line.size() || end == hash + 1) return {};
+    if (end != line.npos && line[end] != ' ' && line[end] != '\t') return {};
+    return line.substr(0, end); // Remaining fields (parentId, relativeParentId, z, ...) are metadata.
+}
+
+// OEM layer names may start with a hexadecimal window token. Ignore it ONLY for
+// matching: stripping it from the query, or searching anywhere inside Background for ..., fails.
+std::string_view matchLayerName(std::string_view name) {
+    const auto space = name.find(' ');
+    if (space != name.npos && space > 0 && name.substr(0, space).find_first_not_of("0123456789abcdefABCDEF") == name.npos)
+        name.remove_prefix(space + 1);
+    return name;
+}
+
+bool activityLayer(std::string_view name, std::string_view component) {
+    if (!name.starts_with(component)) return false;
+    const auto suffix = name.substr(component.size());
+    if (suffix.starts_with('#')) return true;
+    // Same component, but with an OEM timestamp between its name and instance ID.
+    static const std::regex stamped(R"( [0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+#[0-9]+)");
+    return std::regex_match(suffix.begin(), suffix.end(), stamped);
+}
+
 void keepHottest(std::optional<double>& best, double value) {
     if (value >= -40 && value <= 150 && (!best || value > *best)) best = value;
 }
@@ -63,12 +96,14 @@ Foreground foreground(std::string_view dump) {
 
     int best = 0;
     for (const auto& line : all) {
+        const auto lookup = latencyLayerName(line);
+        const auto name = matchLayerName(lookup);
         for (const auto& component : components) {
             const auto view = "SurfaceView[" + component + ']';
-            const bool surface = line.starts_with(view) || line.starts_with("SurfaceView - " + component + '#');
-            const int score = surface ? (line.find("(BLAST)") != line.npos ? 3 : 2)
-                                      : (line.starts_with(component + '#') ? 1 : 0);
-            if (score > best) { best = score; out.layer = line; }
+            const bool surface = name.starts_with(view) || activityLayer(name, "SurfaceView - " + component);
+            const int score = surface ? (name.find("(BLAST)") != name.npos ? 3 : 2)
+                                      : (activityLayer(name, component) ? 1 : 0);
+            if (score > best) { best = score; out.layer = lookup; }
         }
     }
     return out;

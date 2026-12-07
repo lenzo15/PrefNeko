@@ -24,7 +24,28 @@ int main() {
         check(target.package == "com.demo" && target.layer.ends_with("(BLAST)#4"), "foreground BLAST selection");
         check(foreground("  mCurrentFocus=Window{abc u0 com.demo/.Main}\n").layer.empty(), "layer missing");
 
+        const std::string focus = "mCurrentFocus=Window{abc u0 com.demo/.Main}\r\n";
+        const std::string lookup = "a12bc34 SurfaceView[com.demo/com.demo.Main](BLAST) 01-02 03:04:05.678#41";
+        const std::string other = "RequestedLayerState{Background for " + lookup + " parentId=4 relativeParentId=2 z=-1}\n"
+            "RequestedLayerState{aa12bc3 SurfaceView[com.demo.other/.Main](BLAST)#42 parentId=4}\n"
+            "RequestedLayerState{aa12bc3 SurfaceView[com.demo/.MainOther](BLAST)#43 parentId=4}\n"
+            "RequestedLayerState{Window:aa12bc3 type=1 com.demo/.Main#44 parentId=4}\n";
+        check(foreground(focus + other).layer.empty(), "background, other package/activity and window wrappers do not match");
+        const std::string fallback = "com.demo/com.demo.Main 01-02 03:04:05.123#2";
+        const auto base = focus + other + "RequestedLayerState{" + fallback + " parentId=1}\n";
+        check(foreground(base).layer == fallback, "timestamped activity fallback preserves exact name");
+        const auto selected = foreground(base + "RequestedLayerState{ab12345 SurfaceView[com.demo/.Main]#40 parentId=4}\n"
+            "RequestedLayerState{" + lookup + " parentId=4 relativeParentId=2 z=-1}\r\n");
+        check(selected.package == "com.demo" && selected.layer == lookup, "wrapped BLAST lookup preserves prefix, timestamp and ID only");
+        check(foreground(focus + "RequestedLayerState{" + lookup + "}\n").layer == lookup, "wrapped layer without metadata");
+        check(foreground(focus + "SurfaceView - com.demo/.Main#17\n").layer == "SurfaceView - com.demo/.Main#17", "legacy dashed surface");
+        check(foreground(focus + "RequestedLayerState{SurfaceView[com.demo/.Main](BLAST) parentId=4}\n").layer.empty(), "missing instance ID");
+        check(shellQuote("a'b #1") == "'a'\\''b #1'", "layer lookup is one quoted Android shell argument");
+
         Frames frames;
+        const auto headerOnly = latency("16666666\r\n");
+        check(headerOnly.period == 16666666 && headerOnly.presents.empty() && frames.ingest(headerOnly) &&
+              !frames.available() && frames.take().frames == 0, "refresh period alone is not a frame");
         auto first = latency("---- TIME: 2026-12-04 10:11:43.399 ----\r\n"
                              "16666667\r\n0 100000000 0\r\n0 9223372036854775807 0\r\n0 0 0\r\n");
         check(first.period == 16666667 && first.presents.size() == 1 && frames.ingest(first), "frame baseline");

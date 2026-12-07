@@ -43,7 +43,7 @@ int main(int argc,char** argv){
         const auto path=std::filesystem::absolute(argv[1]);
         check(path.filename()=="adb.exe"&&std::filesystem::is_regular_file(path),"isolated fake adb exists");
         std::filesystem::current_path(path.parent_path());
-        set("PREFNEKO_FAKE_DEVICES","AB");set("PREFNEKO_FAKE_KGSL_FAULT",nullptr);
+        set("PREFNEKO_FAKE_DEVICES","AB");set("PREFNEKO_FAKE_KGSL_FAULT",nullptr);set("PREFNEKO_FAKE_LATENCY",nullptr);
         std::filesystem::remove(log);std::filesystem::remove(commands);
         set("PREFNEKO_FAKE_GPU_LOG",log.string().c_str());
         set("PREFNEKO_FAKE_COMMAND_LOG",commands.c_str());
@@ -77,6 +77,16 @@ int main(int argc,char** argv){
             check(a.history.size()==1&&a.sampleCount>=3,"bounded overview snapshot");
             check(a.history.back().health.memory.pss==102400&&b.history.back().health.memory.pss==204800,"memory isolation");
             check(a.history.back().fps&&b.history.back().fps,"both FPS streams available");
+            check(b.history.back().hz && std::abs(*b.history.back().hz-60)<0.1 &&
+                  *b.history.back().fps>0 && *b.history.back().fps<45,"wrapped --latency key reaches ADB; app FPS differs from display Hz");
+            for (const auto* mode : {"frozen","header"}) {
+                set("PREFNEKO_FAKE_LATENCY",mode);
+                const auto before=get(fleet,"B").sampleCount;
+                until([&]{return get(fleet,"B").sampleCount>=before+3;},"observe complete windows after latency input changes");
+                const auto latest=get(fleet,"B").history.back();
+                check(latest.hz && !latest.fps && latest.frames.frames==0,"no advancing presentations must not publish an FPS");
+            }
+            set("PREFNEKO_FAKE_LATENCY",nullptr);
             check(!a.gpuBandwidthEnabled&&!b.gpuBandwidthEnabled&&!std::filesystem::exists(log),"default off performs no GPU commands");
             const auto first=fleet.samples("A").front().monotonic;
             fleet.select("B");

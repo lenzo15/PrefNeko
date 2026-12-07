@@ -4,7 +4,7 @@
 
 | 指标 | 口径 |
 | --- | --- |
-| FPS / Hz | SurfaceFlinger 实际呈现的去重帧数，每约 1 秒报告一次；优先使用游戏的 SurfaceView。Hz 是屏幕刷新率，不是游戏帧率。 |
+| FPS / Hz | SurfaceFlinger 实际呈现的去重帧数，每约 1 秒报告一次；优先使用游戏的 SurfaceView。Hz 是屏幕刷新率，不是游戏帧率。只有刷新周期、首次建立基线或窗口内没有新增有效呈现时间戳时，FPS 留空。 |
 | Jank / BigJank | 基于实际 Display FrameTime 的双条件判定，分别显示最近 10 分钟滚动次数，详见下方算法。不是 50/100 ms 阈值统计，也不使用 `gfxinfo` 的 UI jank。 |
 | CPU | 应用含同包名的子进程，`应用 CPU = Σ进程(utime+stime)增量 ÷ /proc/stat 全部核心总时间增量 × 100%`，以整机总算力为 100%，范围 0–100%。分母含空闲时间，不是整机忙碌时间，也不再使用单核口径。整机 CPU 另显示所有应用和系统的总体忙碌占比。曲线固定 0–100%，约每 1.5 秒更新；计数器异常时显示缺失值。CSV 应用列为 `cpu_app_pct_of_device`。 |
 | Memory | 沿用 `dumpsys meminfo` 的应用 PSS，单位 MiB。另保留 RSS。 |

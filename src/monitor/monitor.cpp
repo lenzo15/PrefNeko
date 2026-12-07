@@ -329,7 +329,8 @@ void Monitor::run(std::stop_token stop) {
                 sample.interval = std::chrono::duration<double>(now - windowStart).count();
                 sample.hz = hz;
                 sample.frames = frames.take();
-                if (frames.available() && sample.interval >= 0.5) sample.fps = sample.frames.frames / sample.interval;
+                // A period or a replayed ring buffer is not a new observation of presented FPS.
+                if (sample.frames.frames > 0 && sample.interval >= 0.5) sample.fps = sample.frames.frames / sample.interval;
                 advanceJankClock(now);
                 if (jankClock) {
                     const auto counts = janks.counts(*jankClock);
