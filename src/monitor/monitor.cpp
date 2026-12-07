@@ -457,7 +457,7 @@ void Monitor::gpuLoop(std::stop_token stop) {
                 state_.gpuBandwidth = value;
                 gpuTime_ = Clock::now();
                 state_.gpuBandwidthStatus = value ? "采集中 · 整机 GPU 外部带宽" : probe->error();
-                if (!value) failedVersion = version; // No silent retry loop on unsupported drivers.
+                if (!value && !probe->windowGap()) failedVersion = version; // No silent retry loop on unsupported drivers.
                 ++state_.revision;
             }
         } catch (const std::exception& e) {

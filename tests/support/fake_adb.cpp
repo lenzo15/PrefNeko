@@ -52,11 +52,24 @@ int main(int argc,char** argv) {
     if(cmd.find("PNGLES1")!=cmd.npos){
         std::cout<<"PNGLES1\nGLES: Test Vendor, Test GPU "<<serial<<", OpenGL ES 3.2\n";return 0;
     }
-    if(cmd.find("mali0")!=cmd.npos){std::cout<<"arm64-v8a\n";return 0;}
+    if(cmd.find("mali0")!=cmd.npos){
+        // B has KGSL but no /dev/mali0; the old probe would reject this device.
+        std::cout<<(serial!="B"?"MALI":cmd.find("/dev/kgsl-3d0")!=cmd.npos?"KGSL":"NONE")
+                 <<"\narm64-v8a,armeabi-v7a\n";return 0;
+    }
     if(cmd.find("mktemp -d")!=cmd.npos){std::cout<<"/data/local/tmp/prefneko-gpu.TEST0"<<serial<<"\n";return 0;}
     if(cmd.find("; exec ")!=cmd.npos){
+        const bool kgsl=cmd.find(" --kgsl")!=cmd.npos;
+        if(kgsl!=(serial=="B")){std::cerr<<"GPUBW_ERROR Wrong counter backend\n";return 1;}
+        if(kgsl&&env("PREFNEKO_FAKE_KGSL_FAULT")=="gap"){
+            std::cerr<<"GPUBW_GAP KGSL counter discontinuity\n";return 1;
+        }
+        if(kgsl&&env("PREFNEKO_FAKE_KGSL_FAULT")=="denied"){
+            std::cerr<<"GPUBW_ERROR KGSL baseline GBIF read: Permission denied\n";return 1;
+        }
         Sleep(950);
-        std::cout<<"GPUBW1 1 "<<static_cast<long long>(index)*1000000000<<" 250000000 128 2825322496\n";
+        std::cout<<"GPUBW1 1 "<<static_cast<long long>(index)*1000000000<<" 250000000 "
+                 <<(kgsl?"256 117506048":"128 2825322496")<<"\n";
         return 0;
     }
     if(cmd.find("prefneko-gpu.")!=cmd.npos)return 0;

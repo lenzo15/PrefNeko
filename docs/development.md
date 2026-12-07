@@ -67,7 +67,7 @@ ctest --preset core-tests
 .\build\windows-x64\bin\Release\monitor_live_test.exe <ADB设备号>
 .\build\windows-x64\bin\Release\monitor_live_test.exe <ADB设备号> --memory
 .\build\windows-x64\bin\Release\monitor_fleet_live_test.exe
-.\build\windows-x64\bin\Release\gpu_bandwidth_live_test.exe <支持Mali带宽的ADB设备号>
+.\build\windows-x64\bin\Release\gpu_bandwidth_live_test.exe <支持外部带宽计数器的ADB设备号>
 ```
 
 这些测试不操作手机 UI，但会实际读取性能数据；GPU 测试会临时部署采集器。多设备真机并发测试需连接至少两台设备。可在配置时设置 `-DPREFNEKO_BUILD_LIVE_TESTS=OFF`，不生成真机测试程序。
