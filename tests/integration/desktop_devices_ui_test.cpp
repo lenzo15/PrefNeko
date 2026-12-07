@@ -77,17 +77,45 @@ struct App {
     void clickMain(int dipX,int dipY) {
         auto dpi=GetDpiForWindow(main);
         auto point=MAKELPARAM(MulDiv(dipX,dpi,96),MulDiv(dipY,dpi,96));
-        check(PostMessageW(main,WM_LBUTTONDOWN,MK_LBUTTON,point),"post down");
-        check(PostMessageW(main,WM_LBUTTONUP,0,point),"post up");
+        // Finish layout before hitting the Direct2D controls. An accidental modal must fail, not hang the test.
+        UpdateWindow(main);
+        DWORD_PTR result{};
+        check(SendMessageTimeoutW(main,WM_LBUTTONDOWN,MK_LBUTTON,point,SMTO_BLOCK,2000,&result)!=0,"click down");
+        check(SendMessageTimeoutW(main,WM_LBUTTONUP,0,point,SMTO_BLOCK,2000,&result)!=0,"click up");
     }
     void ready(Fixture& fx) {
         main=window(L"PrefNeko — 性能监控","main window did not appear");
         until([&]{return fx.saved().find("B\tSimulated B")!=std::string::npos;}, "fake B not discovered");
         SendMessageW(main,WM_TIMER,1,0); UpdateWindow(main); // refresh the Direct2D hit map
     }
-    HWND manage() {
-        clickMain(131,261);
-        return window(L"管理本地设备","device sidebar management button");
+    int right() const {
+        RECT r{}; GetClientRect(main,&r); return MulDiv(r.right,96,GetDpiForWindow(main))-28;
+    }
+    enum CardButton { rename, hide, forget };
+    void firstCard(CardButton btn) {
+        const int content=right()-246, width=content>=760?(content-18)/2:content;
+        clickMain(246+width-(btn==rename?164:btn==hide?100:42),279);
+        noDialog();
+    }
+    void toggleHidden() { clickMain(right()-80,191); noDialog(); }
+    void acceptEdit() { clickMain(right()-52,191); noDialog(); }
+    void cancelEdit() { clickMain(right()-132,191); noDialog(); }
+    HWND editor() const {
+        auto child=GetDlgItem(main,IDC_DEVICE_NAME);
+        check(child && GetParent(child)==main && IsWindowVisible(child),"rename uses a visible edit inside overview");
+        return child;
+    }
+    void noDialog() const {
+        check(IsWindowEnabled(main),"device management must not disable main window");
+        bool found=false;
+        EnumThreadWindows(pi.dwThreadId,[](HWND w,LPARAM out)->BOOL{
+            wchar_t cls[32]{}; GetClassNameW(w,cls,32);
+            if(IsWindowVisible(w) && std::wstring_view(cls)==L"#32770"){
+                *reinterpret_cast<bool*>(out)=true;return FALSE;
+            }
+            return TRUE;
+        },reinterpret_cast<LPARAM>(&found));
+        check(!found,"unexpected device-management dialog");
     }
     void exited() {
         check(WaitForSingleObject(pi.hProcess,7000)==WAIT_OBJECT_0, "UI must exit without another prompt");
@@ -121,31 +149,43 @@ int wmain(int argc,wchar_t** argv) {
         Desktop privateDesktop;
         {
             App app(fx,privateDesktop); app.ready(fx);
-            auto manager=app.manage();
-            check(SendDlgItemMessageW(manager,IDC_DEVICE_LIST,LB_GETCOUNT,0,0)==2,"two managed devices");
             const auto original=fx.saved();
-            press(manager,IDC_DEVICE_RENAME);
-            auto rename=app.window(L"重命名设备","rename dialog");
-            check(SendDlgItemMessageW(rename,IDC_DEVICE_NAME,WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"未提交")),"set canceled alias"); press(rename,IDCANCEL); closed(rename);
-            check(fx.saved()==original,"cancel rename writes nothing");
-            press(manager,IDC_DEVICE_RENAME); rename=app.window(L"重命名设备","rename again");
-            check(SendDlgItemMessageW(rename,IDC_DEVICE_NAME,WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"桌面 A")),"set confirmed alias"); press(rename,IDOK); closed(rename);
-            until([&]{return fx.saved().find("桌面 A\t0")!=std::string::npos;},"confirmed rename");
-            press(manager,IDC_DEVICE_HIDE);
+            app.firstCard(App::rename);
+            SendMessageW(app.editor(),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"未提交"));
+            app.cancelEdit();
+            check(!GetDlgItem(app.main,IDC_DEVICE_NAME) && fx.saved()==original,"cancel drops only the inline draft");
+            app.firstCard(App::rename);
+            SendMessageW(app.editor(),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"桌面 A"));
+            SendMessageW(app.main,WM_TIMER,1,0); // discovery refresh must not replace typed text
+            app.acceptEdit();
+            until([&]{return fx.saved().find("A\tSimulated A\t桌面 A\t0")!=std::string::npos;},"confirmed rename on A");
+            app.firstCard(App::hide);
             until([&]{return fx.saved().find("桌面 A\t1")!=std::string::npos;},"hidden A");
-            press(manager,IDC_DEVICE_HIDE);
+            app.firstCard(App::rename);
+            check(SendMessageW(app.editor(),WM_GETTEXTLENGTH,0,0)==0,"hidden A removed from default cards; B has no alias");
+            PostMessageW(app.editor(),WM_KEYDOWN,VK_ESCAPE,0);
+            until([&]{return !GetDlgItem(app.main,IDC_DEVICE_NAME);},"Escape cancels rename");
+            app.firstCard(App::hide); // all cards are hidden; recovery must still be reachable
+            check(fx.saved().find("B\tSimulated B\t\t1")!=std::string::npos,"hide last visible card");
+            app.toggleHidden(); // reveal A's card without restoring it
+            app.firstCard(App::hide);
             until([&]{return fx.saved().find("桌面 A\t0")!=std::string::npos;},"restored A");
-            press(manager,IDCANCEL); closed(manager);
+            app.toggleHidden(); // return to normal cards
             app.clickMain(95,315); // A's sidebar row -> per-device detail
-            PostMessageW(app.main,WM_KEYDOWN,VK_SPACE,0);
+            SendMessageW(app.main,WM_KEYDOWN,VK_SPACE,0);
             std::this_thread::sleep_for(2500ms);
-            PostMessageW(app.main,WM_KEYDOWN,VK_SPACE,0); // pause A; B has no samples
-            manager=app.manage(); press(manager,IDC_DEVICE_HIDE);
+            SendMessageW(app.main,WM_KEYDOWN,VK_SPACE,0); // pause A; B has no samples
+            app.clickMain(131,261); app.noDialog(); // shortcut navigates back to the overview
+            app.firstCard(App::hide);
             until([&]{return fx.saved().find("桌面 A\t1")!=std::string::npos;},"hide paused A");
-            press(manager,IDC_DEVICE_FORGET); auto del=app.window(L"删除本地设备","delete confirmation");
-            safeDefault(del); PostMessageW(del,WM_CLOSE,0,0); closed(del);
-            check(fx.saved().find("桌面 A")!=std::string::npos,"close delete dialog keeps device");
-            press(manager,IDCANCEL); closed(manager);
+            app.toggleHidden();
+            app.firstCard(App::forget);
+            const int dpi=GetDpiForWindow(app.main);
+            const auto confirmPoint=MAKELPARAM(MulDiv(app.right()-52,dpi,96),MulDiv(191,dpi,96));
+            SendMessageW(app.main,WM_LBUTTONUP,0,confirmPoint);
+            check(fx.saved().find("桌面 A")!=std::string::npos,"delete requires a separate full confirmation click");
+            app.cancelEdit();
+            check(fx.saved().find("桌面 A")!=std::string::npos,"cancel inline delete preserves device");
             RECT client{}; GetClientRect(app.main,&client);
             app.clickMain(MulDiv(client.right,96,GetDpiForWindow(app.main))-23,15);
             auto exit=app.window(L"关闭 PrefNeko？","caption close must detect hidden paused history");
@@ -155,14 +195,12 @@ int wmain(int argc,wchar_t** argv) {
         }
         {
             App app(fx,privateDesktop); app.ready(fx);
-            auto manager=app.manage(); press(manager,IDC_DEVICE_FORGET);
-            auto del=app.window(L"删除本地设备","delete restored hidden A");
-            press(del,IDOK); closed(del);
-            until([&]{return fx.saved().find("桌面 A")==std::string::npos;},"delete confirmed");
-            check(SendDlgItemMessageW(manager,IDC_DEVICE_LIST,LB_GETCOUNT,0,0)==1,"B still available");
-            press(manager,IDCANCEL); closed(manager);
+            app.toggleHidden(); app.firstCard(App::forget);
+            app.acceptEdit();
+            until([&]{return fx.saved().find("桌面 A")==std::string::npos;},"confirmed deletion on overview");
+            check(fx.saved().find("B\tSimulated B")!=std::string::npos,"forget only the confirmed serial");
             PostMessageW(app.main,WM_CLOSE,0,0); app.exited(); // no session histories restored
         }
-        std::cout<<"PASS private Windows desktop, fake ADB, manager and exit dialogs\n"; return 0;
+        std::cout<<"PASS private Windows desktop, fake ADB, inline overview actions without dialogs, protected exit\n"; return 0;
     } catch (const std::exception& e) { std::cerr<<"FAIL "<<e.what()<<'\n'; return 1; }
 }

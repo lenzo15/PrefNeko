@@ -61,7 +61,7 @@ $b = "build/windows-x64"
 & "$b/bin/Release/desktop_devices_ui_test.exe" "$b/bin/Release/PrefNekoUI.exe" "$b/test-support/adb/Release/adb.exe"
 ```
 
-测试会把新构建的 UI 与假 ADB 复制到专用临时目录，只为测试进程设置临时 `LOCALAPPDATA`，实际驱动管理、输入、删除及退出弹窗；不会替换便携包或读取用户设备设置。需要交互试用新版本时，可直接启动 `build/windows-x64/bin/Release/PrefNekoUI.exe` 而不执行 install（普通启动使用本机 ADB 和用户设置）。
+测试会把新构建的 UI 与假 ADB 复制到专用临时目录，只为测试进程设置临时 `LOCALAPPDATA`，实际从总览卡片重命名、隐藏、恢复、确认或取消删除，验证管理操作不弹窗，并单独验证退出保护弹窗；不会替换便携包或读取用户设备设置。需要交互试用新版本时，可直接启动 `build/windows-x64/bin/Release/PrefNekoUI.exe` 而不执行 install（普通启动使用本机 ADB 和用户设置）。
 
 Linux / macOS 可使用支持 C++20 的编译器和 Ninja 运行平台无关的四项核心测试（不构建桌面程序）：
 

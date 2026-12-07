@@ -11,6 +11,7 @@
 
 #include "monitor_fleet.hpp"
 #include "dialogs.hpp"
+#include "dialog_ids.h"
 #include <algorithm>
 #include <cmath>
 #include <deque>
@@ -54,6 +55,15 @@ public:
     prefneko::State state;
     prefneko::FleetState fleet;
     std::vector<std::size_t> visibleRows; // Indices into the current fleet snapshot.
+    std::vector<std::size_t> homeRows; // May also show hidden cards, never exposes them to the sidebar/detail picker.
+    bool showHidden{};
+    enum class EditMode { none, rename, forget };
+    EditMode editMode = EditMode::none;
+    std::string editSerial; // Frozen when a card is clicked, not the currently selected sampler.
+    HWND aliasInput{};
+    HFONT aliasFont{};
+    static constexpr int hiddenToggle=23, editCancel=24, editCommit=25, editField=26;
+    static constexpr float homeViewport=224;
     struct DeviceAction { std::string serial; int kind; };
     std::map<int, DeviceAction> deviceActions;
     std::map<std::pair<std::string,int>,int> deviceActionIds;
@@ -84,7 +94,12 @@ public:
     };
     std::optional<ClearConfirmation> clearConfirmation;
     static constexpr int clearCancel=90, clearConfirm=91;
-    int modalPressed{};
+    int modalPressed{}, managementPressed{};
+    bool isManagementAction(int id) const {
+        if(id>=hiddenToggle && id<=editField)return true;
+        const auto it=deviceActions.find(id);
+        return it!=deviceActions.end() && it->second.kind>=5;
+    }
 
     void initialize() {
         if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())) ||
@@ -94,11 +109,12 @@ public:
     float overviewChartHeight() const { return std::max(230.f,(h-592.f)/2); }
     float gpuPanelHeight() const { return state.gpuBandwidthEnabled ? 222.f : 112.f; }
     int homeColumns() const { return w-side-56 >= 760 ? 2 : 1; }
+    float viewportTop() const { return page==0 ? homeViewport : 170.f; }
     float pageScroll() const { return page==0 ? homeScroll : overviewScroll; }
     float overviewBottom() const {
         if(page==0) {
-            const auto rows=(visibleRows.size()+homeColumns()-1)/homeColumns();
-            return 174.f+static_cast<float>(std::max<std::size_t>(1,rows))*266-18;
+            const auto rows=(homeRows.size()+homeColumns()-1)/homeColumns();
+            return homeViewport+4+static_cast<float>(std::max<std::size_t>(1,rows))*266-18;
         }
         return 550.f+2*overviewChartHeight()+gpuPanelHeight()+18;
     }
@@ -106,7 +122,11 @@ public:
     void syncState() {
         fleet=monitor.state(page!=0);
         visibleRows.clear();
-        for (std::size_t i=0; i<fleet.devices.size(); ++i) if (!fleet.devices[i].hidden) visibleRows.push_back(i);
+        homeRows.clear();
+        for (std::size_t i=0; i<fleet.devices.size(); ++i) {
+            if (!fleet.devices[i].hidden) visibleRows.push_back(i);
+            if (!fleet.devices[i].hidden || showHidden) homeRows.push_back(i);
+        }
         auto next=std::move(fleet.detail);
         if(next.selected.empty() && !lastDevice.empty()) page=0;
         if(next.selected!=lastDevice || next.session!=lastSession) {
@@ -195,7 +215,7 @@ public:
         round(r,16,white); round(r,16,ColorF(0xECEEF3),true);
     }
     void hit(int id, D2D1_RECT_F r, const wchar_t* tip = L"") {
-        if(drawingOverview){r.top=std::max(r.top,170.f);r.bottom=std::min(r.bottom,h-42);}
+        if(drawingOverview){r.top=std::max(r.top,viewportTop());r.bottom=std::min(r.bottom,h-42);}
         if(r.bottom>r.top)hits.push_back({id,r,tip});
     }
     void button(int id, D2D1_RECT_F r, std::wstring_view label, int symbol = -1, bool primary = false, bool enabled = true) {
@@ -355,32 +375,109 @@ public:
              rect(42,h-61,150,25),11,secondary);
         text(L"本地采样 · C++",rect(27,h-35,155,20),10,muted);
     }
+    // The only native child is the single-line edit: Windows handles selection, paste and IME.
+    D2D1_RECT_F aliasBounds() const {
+        const float x=side+28, right=w-28;
+        return RectF(x+(right-x)*0.37f,179,right-180,205);
+    }
+    void layoutAlias(bool updateFont=false) {
+        if(!aliasInput || IsIconic(window))return;
+        const auto r=aliasBounds();
+        auto px=[this](float v){return static_cast<int>(std::lround(v*dpi/96));};
+        SetWindowPos(aliasInput,nullptr,px(r.left),px(r.top),px(r.right-r.left),px(r.bottom-r.top),
+                     SWP_NOZORDER|SWP_NOACTIVATE);
+        if(updateFont){
+            HFONT font=CreateFontW(-px(15),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
+            SendMessageW(aliasInput,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
+            if(aliasFont)DeleteObject(aliasFont);
+            aliasFont=font;
+        }
+    }
+    void endEdit() {
+        if(editMode==EditMode::none)return;
+        if(aliasInput){
+            if(GetFocus()==aliasInput)SetFocus(window);
+            DestroyWindow(aliasInput);aliasInput=nullptr;
+        }
+        if(aliasFont){DeleteObject(aliasFont);aliasFont=nullptr;}
+        editMode=EditMode::none;editSerial.clear();hits.clear();focus=hover=0;
+        invalidate();
+    }
+    void beginEdit(const prefneko::DeviceOverview& item,EditMode mode) {
+        endEdit();editSerial=item.device.serial;editMode=mode;
+        hits.clear();focus=editCancel;
+        if(mode==EditMode::forget)return; // Two separate clicks; Cancel is the initial keyboard target.
+        aliasInput=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",wide(item.alias).c_str(),
+            WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,0,0,0,0,window,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_DEVICE_NAME)),GetModuleHandleW(nullptr),nullptr);
+        if(!aliasInput){endEdit();toast(L"无法创建别名输入框");return;}
+        layoutAlias(true);
+        SendMessageW(aliasInput,EM_SETLIMITTEXT,80,0);
+        focus=editField;SetFocus(aliasInput);SendMessageW(aliasInput,EM_SETSEL,0,-1);
+    }
+    void commitEdit() {
+        bool ok=false;
+        if(editMode==EditMode::rename && aliasInput){
+            wchar_t buf[81]{};GetWindowTextW(aliasInput,buf,81);
+            std::wstring name=buf;
+            auto first=name.find_first_not_of(L" \t\u3000"), last=name.find_last_not_of(L" \t\u3000");
+            ok=monitor.renameDevice(editSerial,first==name.npos ? "" : narrow(name.substr(first,last-first+1)));
+        }else if(editMode==EditMode::forget)ok=monitor.forget(editSerial);
+        else return;
+        if(ok)endEdit(); // On write failure keep the draft; the footer shows the settings error.
+    }
+    void managementBar(float x,float content) {
+        const float right=x+content;
+        if(editMode==EditMode::none){
+            text(L"设备列表",rect(x+2,170,88,42),15,ink,true);
+            text(L"在卡片上管理名称与可见性",rect(x+90,171,content-280,40),11,muted);
+            const auto count=fleet.devices.size()-visibleRows.size();
+            compactButton(hiddenToggle,rect(right-166,177,166,29),
+                (showHidden?L"收起已隐藏设备（":L"显示已隐藏设备（")+std::to_wstring(count)+L"）",
+                showHidden,count>0||showHidden);
+            return;
+        }
+        round(rect(x,165,content,52),9,white);round(rect(x,165,content,52),9,lineColor,true);
+        const bool rename=editMode==EditMode::rename;
+        const float labelWidth=(rename?aliasBounds().left:right-180)-x-24;
+        text((rename?L"重命名 · ":L"删除本地设备？ · ")+wide(editSerial),rect(x+12,167,labelWidth,24),13,ink,true);
+        text(rename?L"本地别名，留空恢复默认名称":L"将停止此设备的采样并丢失其记录；不影响手机或已导出的 CSV。",
+             rect(x+12,191,labelWidth,21),11,rename?secondary:amber);
+        if(rename)hit(editField,aliasBounds());
+        compactButton(editCancel,rect(right-164,176,64,31),L"取消");
+        compactButton(editCommit,rect(right-92,176,80,31),rename?L"保存":L"确认删除",true);
+    }
     void home(float x,float content) {
-        if(visibleRows.empty()) {
-            card(rect(x,174-homeScroll,content,248));
-            icon(1,x+content/2-10,214-homeScroll,purple,24);
-            text(fleet.devices.empty()?L"连接设备后，点击按钮开始采样":L"所有设备均已隐藏",rect(x,258-homeScroll,content,30),14,ink,true,DWRITE_TEXT_ALIGNMENT_CENTER);
-            text(fleet.devices.empty()?L"请连接 ADB 设备并允许 USB 调试；GPU 带宽检测默认关闭。":L"在左侧「管理设备」中恢复显示。隐藏不会更改采样状态。",
-                 rect(x,296-homeScroll,content,26),11.5f,muted,false,DWRITE_TEXT_ALIGNMENT_CENTER);
+        const float top=homeViewport+4-homeScroll;
+        if(homeRows.empty()) {
+            card(rect(x,top,content,248));
+            icon(1,x+content/2-10,top+40,purple,24);
+            text(fleet.devices.empty()?L"连接设备后，点击按钮开始采样":L"所有设备均已隐藏",rect(x,top+84,content,30),14,ink,true,DWRITE_TEXT_ALIGNMENT_CENTER);
+            text(fleet.devices.empty()?L"请连接 ADB 设备并允许 USB 调试；GPU 带宽检测默认关闭。":L"点击上方「显示已隐藏设备」，再在卡片上恢复显示。",
+                 rect(x,top+122,content,26),11.5f,muted,false,DWRITE_TEXT_ALIGNMENT_CENTER);
             return;
         }
         const int columns=homeColumns();
         const float cw=(content-18*(columns-1))/columns;
-        for(std::size_t i=0;i<visibleRows.size();++i) {
-            const auto& item=fleet.devices[visibleRows[i]];const auto& s=item.state;
+        for(std::size_t i=0;i<homeRows.size();++i) {
+            const auto& item=fleet.devices[homeRows[i]];const auto& s=item.state;
             const float cx=x+static_cast<float>(i%columns)*(cw+18);
-            const float cy=174-homeScroll+static_cast<float>(i/columns)*266;
-            if(cy+248<170||cy>h-42)continue;
+            const float cy=top+static_cast<float>(i/columns)*266;
+            if(cy+248<homeViewport||cy>h-42)continue;
             card(rect(cx,cy,cw,248));
             icon(1,cx+19,cy+18,purple,18);
             text(wide(item.displayName()),rect(cx+46,cy+12,cw-158,28),13.5f,ink,true);
-            text(wide(item.device.serial),rect(cx+20,cy+41,cw-40,20),10,muted);
+            text(wide(item.device.serial),rect(cx+20,cy+41,cw-220,20),10,muted);
+            compactButton(deviceAction(item.device.serial,5),rect(cx+cw-190,cy+39,53,24),L"重命名");
+            compactButton(deviceAction(item.device.serial,6),rect(cx+cw-131,cy+39,61,24),item.hidden?L"恢复显示":L"隐藏");
+            compactButton(deviceAction(item.device.serial,7),rect(cx+cw-64,cy+39,44,24),L"删除");
             const bool online=item.device.state=="device";
             const auto status=!online?(item.device.state=="unauthorized"?L"未授权":L"已离线"):
                 !s.samplingStarted?L"未开始":s.paused?L"已暂停":s.online?L"采样中":L"连接中";
             const auto statusColor=!online||!s.samplingStarted?muted:s.paused?amber:s.online?teal:secondary;
-            dot(cx+cw-84,cy+26,3,statusColor);
-            text(status,rect(cx+cw-74,cy+13,60,26),10.5f,statusColor);
+            dot(cx+cw-110,cy+26,3,statusColor);
+            text((item.hidden?std::wstring(L"已隐藏 · "):std::wstring{})+status,rect(cx+cw-100,cy+13,90,26),10.5f,statusColor);
             text(!s.samplingStarted?L"尚未开始采样":s.package.empty()?L"等待前台应用":wide(s.package),rect(cx+20,cy+66,cw-40,24),11.5f,secondary);
             line(cx+20,cy+99,cx+cw-20,cy+99,lineColor);
             const auto* sample=latestFor(s);
@@ -418,8 +515,8 @@ public:
             actionX+=gpuWidth+gap;
             compactButton(deviceAction(item.device.serial,1),rect(actionX,cy+213,startWidth,27),!s.samplingStarted?L"开始采样":s.paused?L"继续":L"暂停");
             actionX+=startWidth+gap;
-            compactButton(deviceAction(item.device.serial,0,1),rect(actionX,cy+213,smallWidth,27),L"详情");
-            hit(deviceAction(item.device.serial,0,2),rect(cx,cy,cw,208));
+            compactButton(deviceAction(item.device.serial,0,1),rect(actionX,cy+213,smallWidth,27),L"详情",false,!item.hidden);
+            if(!item.hidden)hit(deviceAction(item.device.serial,0,2),rect(cx,cy,cw,208));
         }
     }
     const prefneko::DeviceOverview* selectedDeviceInfo() const {
@@ -790,6 +887,7 @@ public:
         }
         if(target.serials.empty())return;
         if(all)target.model=L"本次范围："+std::to_wstring(target.serials.size())+L" 台设备";
+        endEdit();
         clearConfirmation=std::move(target);
         hover=0;focus=clearCancel;modalPressed=0;pointer={-1,-1};hits.clear();
         draggingScroll=false;
@@ -930,16 +1028,18 @@ public:
         if(page!=2){
             auto& position=page==0?homeScroll:overviewScroll;
             position=std::clamp(position,0.f,overviewScrollMax());
-            rt->PushAxisAlignedClip(rect(x-2,170,content+4,h-212),D2D1_ANTIALIAS_MODE_ALIASED);
+            if(page==0)managementBar(x,content);
+            const float viewportY=viewportTop(), viewportHeight=h-42-viewportY;
+            rt->PushAxisAlignedClip(rect(x-2,viewportY,content+4,viewportHeight),D2D1_ANTIALIAS_MODE_ALIASED);
             drawingOverview=true;
             if(page==0)home(x,content);else overview(x,content);
             drawingOverview=false;
             rt->PopAxisAlignedClip();
             if(overviewScrollMax()>0){
-                overviewTrack=rect(w-20,170,14,h-212);
+                overviewTrack=rect(w-20,viewportY,14,viewportHeight);
                 const float viewport=overviewTrack.bottom-overviewTrack.top;
-                const float thumbHeight=std::max(36.f,viewport*viewport/(overviewBottom()-170));
-                const float thumbTop=170+(viewport-thumbHeight)*pageScroll()/overviewScrollMax();
+                const float thumbHeight=std::max(36.f,viewport*viewport/(overviewBottom()-viewportY));
+                const float thumbTop=viewportY+(viewport-thumbHeight)*pageScroll()/overviewScrollMax();
                 overviewThumb=rect(w-15,thumbTop,5,thumbHeight);
                 round(overviewThumb,2.5f,draggingScroll||hover==70?ColorF(0xA9AEBD):ColorF(0xCDD1DC));
                 hit(70,overviewTrack);
@@ -1007,10 +1107,14 @@ public:
             PostMessageW(window,WM_SYSCOMMAND,command,0);
             return;
         }
-        if(id>=10&&id<=12){page=id-10;scroll=0;focus=0;hover=0;}
+        if(id>=10&&id<=12){endEdit();page=id-10;scroll=0;focus=0;hover=0;}
         if(id==20)monitor.refresh();
         if(id==21)devicesMenu();
-        if(id==22)prefneko::ui::manageDevices(window,monitor);
+        if(id==22){endEdit();page=0;homeScroll=0;}
+        if(id==hiddenToggle){showHidden=!showHidden;homeScroll=0;}
+        if(id==editCancel)endEdit();
+        if(id==editCommit)commitEdit();
+        if(id==editField && aliasInput)SetFocus(aliasInput);
         if(id==30){if(page==0)monitor.pauseAll(!fleet.allPaused);else monitor.pause(state.selected,!state.paused);}
         if(id==31)exportFile(state.selected,page==0);
         if(id==32||id==33)monitor.enableGpuBandwidth(state.selected,!state.gpuBandwidthEnabled);
@@ -1028,10 +1132,24 @@ public:
                 if(target.kind==1)monitor.pause(target.serial,!item.state.paused);
                 if(target.kind==2)monitor.enableGpuBandwidth(target.serial,!item.state.gpuBandwidthEnabled);
                 if(target.kind==3)openClearConfirmation(target.serial,id);
+                if(target.kind==5)beginEdit(item,EditMode::rename);
+                if(target.kind==6){endEdit();monitor.setHidden(target.serial,!item.hidden);}
+                if(target.kind==7)beginEdit(item,EditMode::forget);
                 break;
             }
         }
+        if(page!=0)endEdit();
         syncState();invalidate();
+    }
+    bool handleAliasKey(const MSG& msg) {
+        if(!aliasInput||msg.hwnd!=aliasInput||msg.message!=WM_KEYDOWN)return false;
+        if(msg.wParam==VK_TAB){
+            SetFocus(window);focus=editField;
+            SendMessageW(window,WM_KEYDOWN,VK_TAB,msg.lParam);return true;
+        }
+        if(msg.wParam!=VK_ESCAPE && msg.wParam!=VK_RETURN)return false;
+        if(!(msg.lParam&(1LL<<30)))action(msg.wParam==VK_ESCAPE?editCancel:editCommit);
+        return true;
     }
 };
 
@@ -1074,8 +1192,8 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
             m->ptMaxSize={info.rcWork.right-info.rcWork.left,info.rcWork.bottom-info.rcWork.top};
         }return 0;
     }
-    case WM_DPICHANGED:{app->dpi=HIWORD(wp);auto* r=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);if(app->rt)app->rt->SetDpi(app->dpi,app->dpi);app->invalidate();return 0;}
-    case WM_SIZE:{RECT r;GetClientRect(hwnd,&r);app->w=r.right*96.f/app->dpi;app->h=r.bottom*96.f/app->dpi;if(app->rt&&r.right&&r.bottom)app->rt->Resize(SizeU(r.right,r.bottom));app->invalidate();return 0;}
+    case WM_DPICHANGED:{app->dpi=HIWORD(wp);auto* r=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);if(app->rt)app->rt->SetDpi(app->dpi,app->dpi);app->layoutAlias(true);app->invalidate();return 0;}
+    case WM_SIZE:{RECT r;GetClientRect(hwnd,&r);app->w=r.right*96.f/app->dpi;app->h=r.bottom*96.f/app->dpi;if(app->rt&&r.right&&r.bottom)app->rt->Resize(SizeU(r.right,r.bottom));app->layoutAlias();app->invalidate();return 0;}
     case WM_ERASEBKGND:return 1;
     case WM_PAINT:{PAINTSTRUCT paint;BeginPaint(hwnd,&paint);app->draw();EndPaint(hwnd,&paint);return 0;}
     case WM_TIMER:if(wp==timerId){app->syncState();app->invalidate();}return 0;
@@ -1083,12 +1201,17 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     case WM_MOUSELEAVE:app->hover=0;app->pointer={-1,-1};app->invalidate();return 0;
     case WM_SETCURSOR:if(LOWORD(lp)==HTCLIENT){SetCursor(LoadCursorW(nullptr,app->hover==80?IDC_HELP:app->hover>3?IDC_HAND:IDC_ARROW));return TRUE;}break;
     case WM_LBUTTONDOWN:{
+        if(app->aliasInput && GetFocus()==app->aliasInput)SetFocus(hwnd);
         const float x=GET_X_LPARAM(lp)*96.f/app->dpi,y=GET_Y_LPARAM(lp)*96.f/app->dpi;
         if(app->clearConfirmation){
             const int id=app->at(x,y);
             app->modalPressed=id==Desktop::clearCancel||id==Desktop::clearConfirm?id:0;
             if(app->modalPressed){app->focus=id;SetCapture(hwnd);app->invalidate();}
             return 0;
+        }
+        const int target=app->at(x,y);
+        if(app->isManagementAction(target)){
+            app->managementPressed=target;SetCapture(hwnd);return 0;
         }
         if(app->page!=2&&app->overviewScrollMax()>0&&contains(app->overviewTrack,x,y)){
             app->draggingScroll=true;
@@ -1105,9 +1228,16 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
             return 0;
         }
         if(app->draggingScroll){app->draggingScroll=false;ReleaseCapture();app->invalidate();return 0;}
-        const int id=app->at(GET_X_LPARAM(lp)*96.f/app->dpi,GET_Y_LPARAM(lp)*96.f/app->dpi);if(id){app->focus=0;app->action(id);}return 0;
+        const int id=app->at(GET_X_LPARAM(lp)*96.f/app->dpi,GET_Y_LPARAM(lp)*96.f/app->dpi);
+        // Discovery may reorder cards during a click. Only activate the same management control on release.
+        if(app->managementPressed || app->isManagementAction(id)){
+            const int pressed=app->managementPressed;app->managementPressed=0;
+            if(GetCapture()==hwnd)ReleaseCapture();
+            if(!pressed || pressed!=id)return 0;
+        }
+        if(id){app->focus=0;app->action(id);}return 0;
     }
-    case WM_CAPTURECHANGED:app->draggingScroll=false;app->modalPressed=0;app->invalidate();return 0;
+    case WM_CAPTURECHANGED:app->draggingScroll=false;app->modalPressed=0;app->managementPressed=0;app->invalidate();return 0;
     case WM_MOUSEWHEEL:
         if(app->clearConfirmation)return 0;
         if(app->page!=2){
@@ -1126,12 +1256,12 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
             }
             return 0; // No sampling/export/navigation shortcuts may leak through the modal.
         }
-        if(wp==VK_TAB){std::vector<int> order;for(const auto& hit:app->hits)if(hit.id>3&&hit.id!=70&&std::find(order.begin(),order.end(),hit.id)==order.end())order.push_back(hit.id);if(!order.empty()){auto i=std::find(order.begin(),order.end(),app->focus);int at=i==order.end()?-1:static_cast<int>(i-order.begin());at=(at+((GetKeyState(VK_SHIFT)&0x8000)?-1:1)+static_cast<int>(order.size()))%static_cast<int>(order.size());app->focus=order[at];app->invalidate();}return 0;}
+        if(wp==VK_TAB){std::vector<int> order;for(const auto& hit:app->hits)if(hit.id>3&&hit.id!=70&&std::find(order.begin(),order.end(),hit.id)==order.end())order.push_back(hit.id);if(!order.empty()){auto i=std::find(order.begin(),order.end(),app->focus);int at=i==order.end()?-1:static_cast<int>(i-order.begin());at=(at+((GetKeyState(VK_SHIFT)&0x8000)?-1:1)+static_cast<int>(order.size()))%static_cast<int>(order.size());app->focus=order[at];if(app->focus==Desktop::editField&&app->aliasInput)SetFocus(app->aliasInput);app->invalidate();}return 0;}
         if(wp==VK_RETURN&&app->focus){app->action(app->focus);return 0;}
         if(wp==VK_SPACE){app->action(30);return 0;}
         if(wp==VK_F5){app->action(20);return 0;}
         if(wp=='E'&&(GetKeyState(VK_CONTROL)&0x8000)){app->action(31);return 0;}
-        if(wp==VK_ESCAPE){app->focus=0;app->invalidate();return 0;}
+        if(wp==VK_ESCAPE){app->endEdit();app->focus=0;app->invalidate();return 0;}
         if(app->page!=2){
             if(wp==VK_HOME){app->scrollOverviewTo(0);return 0;}
             if(wp==VK_END){app->scrollOverviewTo(app->overviewScrollMax());return 0;}
@@ -1147,7 +1277,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         else if (app->monitor.close() || (prefneko::ui::confirmExit(hwnd) && app->monitor.close(true)))
             DestroyWindow(hwnd);
         return 0;
-    case WM_DESTROY:KillTimer(hwnd,timerId);PostQuitMessage(0);return 0;
+    case WM_DESTROY:app->endEdit();KillTimer(hwnd,timerId);PostQuitMessage(0);return 0;
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
 }
@@ -1166,7 +1296,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show){
         MONITORINFO info{sizeof(info)};GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&info);
         const int width=std::min<int>(static_cast<int>(1280*app.dpi/96),info.rcWork.right-info.rcWork.left);
         const int height=std::min<int>(static_cast<int>(850*app.dpi/96),info.rcWork.bottom-info.rcWork.top);
-        HWND hwnd=CreateWindowExW(0,wc.lpszClassName,L"PrefNeko — 性能监控",WS_OVERLAPPEDWINDOW,
+        HWND hwnd=CreateWindowExW(0,wc.lpszClassName,L"PrefNeko — 性能监控",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
             info.rcWork.left+(info.rcWork.right-info.rcWork.left-width)/2,info.rcWork.top+(info.rcWork.bottom-info.rcWork.top-height)/2,
             width,height,nullptr,nullptr,instance,&app);
         if(!hwnd)throw std::runtime_error("Cannot create the desktop window.");
@@ -1174,7 +1304,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show){
         MARGINS margin{1,1,1,1};DwmExtendFrameIntoClientArea(hwnd,&margin);
         SetWindowPos(hwnd,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_FRAMECHANGED);
         SetTimer(hwnd,timerId,500,nullptr);ShowWindow(hwnd,show);UpdateWindow(hwnd);
-        MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
+        MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){if(app.handleAliasKey(msg))continue;TranslateMessage(&msg);DispatchMessageW(&msg);}
     }catch(const std::exception& e){MessageBoxW(nullptr,wide(e.what()).c_str(),L"PrefNeko",MB_ICONERROR);CoUninitialize();return 1;}
     CoUninitialize();return 0;
 }
