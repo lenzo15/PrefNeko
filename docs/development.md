@@ -49,9 +49,19 @@ ctest --preset windows-release -L integration
 
 - `tests/unit/`：指标与设备信息解析、Jank、GPU 协议、CSV 空值 / 零值和聚合口径。
 - `tests/integration/monitor_fleet_test.cpp`：通过隔离的假 ADB 驱动真实后台线程，覆盖默认不采样、显式开始、多设备并发、同包名隔离、热插拔、授权、暂停、GPU、清空、导出和退出；同时验证基础信息异步加载、缓存、重连刷新、读取失败及与采样的隔离。只读基础信息与性能 / 部署命令使用独立测试日志。
+- `tests/integration/device_management_test.cpp`：使用临时配置和假 ADB 测试同型号 / 同名设备、旧版设备文件兼容、删除后重新发现、重启、配置损坏 / 只读、退出保护及确认后清理。
 - Windows 下另有 `cli_help_test`，验证 `PrefNeko --help` 的应用标识及正常退出；两个 EXE 的 Windows 文件属性均包含 PrefNeko 产品名称。
 - 默认 CTest **不连接真实设备**，不部署真机采集器。
 - 假 `adb.exe` 只能留在 test-support 目录；禁止把它复制到应用目录或加到用户的全局 PATH。
+
+可选的 Windows 原生窗口测试（需要允许创建私有桌面的窗口站，不切换用户桌面，不移动鼠标）：
+
+```powershell
+$b = "build/windows-x64"
+& "$b/bin/Release/desktop_devices_ui_test.exe" "$b/bin/Release/PrefNekoUI.exe" "$b/test-support/adb/Release/adb.exe"
+```
+
+测试会把新构建的 UI 与假 ADB 复制到专用临时目录，只为测试进程设置临时 `LOCALAPPDATA`，验证旧设置中的设备可见，在总览卡片重命名、确认或取消删除，验证管理操作不弹窗，并在主窗口内验证退出确认层（默认取消、Esc、再次关闭、Tab/Enter 确认及无历史直接退出）；不会替换便携包或读取用户设备设置。需要交互试用新版本时，可直接启动 `build/windows-x64/bin/Release/PrefNekoUI.exe` 而不执行 install（普通启动使用本机 ADB 和用户设置）。
 
 Linux / macOS 可使用支持 C++20 的编译器和 Ninja 运行平台无关的四项核心测试（不构建桌面程序）：
 

@@ -1,0 +1,1 @@
+#define IDC_DEVICE_NAME 1006
