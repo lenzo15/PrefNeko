@@ -69,7 +69,9 @@ public:
     std::vector<Hit> hits;
     ComPtr<ID2D1Factory> factory;
     ComPtr<IDWriteFactory> fonts;
-    ComPtr<ID2D1HwndRenderTarget> rt;
+    ComPtr<ID2D1HwndRenderTarget> screen;
+    ComPtr<ID2D1SolidColorBrush> screenBrush;
+    ID2D1RenderTarget* rt{}; // Active only while painting a scene.
     ComPtr<ID2D1SolidColorBrush> brush;
     std::map<int, ComPtr<IDWriteTextFormat>> formats;
     float dpi = 96, w = 1280, h = 850;
@@ -83,14 +85,14 @@ public:
     unsigned long long lastSession{};
     POINT pointer{};
     D2D1_RECT_F mainGraph{}, deviceInfoBounds{};
-    struct ClearConfirmation {
+    struct Confirmation {
         std::vector<std::string> serials;
         std::wstring model;
         int origin{};
-        bool all{};
+        bool all{}, exit{};
     };
-    std::optional<ClearConfirmation> clearConfirmation;
-    static constexpr int clearCancel=90, clearConfirm=91;
+    std::optional<Confirmation> confirmation;
+    static constexpr int modalCancel=90, modalConfirm=91, modalDismiss=92;
     int modalPressed{}, managementPressed{};
     bool isManagementAction(int id) const {
         if(id>=editCancel && id<=editField)return true;
@@ -122,7 +124,7 @@ public:
         if(next.selected.empty() && !lastDevice.empty()) page=0;
         if(next.selected!=lastDevice || next.session!=lastSession) {
             scroll=0;
-            if(next.selected!=lastDevice){overviewScroll=0;hover=0;if(!clearConfirmation)focus=0;pointer={-1,-1};}
+            if(next.selected!=lastDevice){overviewScroll=0;hover=0;if(!confirmation)focus=0;pointer={-1,-1};}
             lastDevice=next.selected;lastSession=next.session;
         }
         state=std::move(next);
@@ -623,7 +625,7 @@ public:
         const auto graph=rect(x+53,chartY+61,content-78,chartH-128);
         mainGraph=graph;
         plot(graph,fpsSeries,chartMax,purple,true,true);
-        const float mouseX=pointer.x*96.f/dpi, mouseY=clearConfirmation?-1: pointer.y*96.f/dpi;
+        const float mouseX=pointer.x*96.f/dpi, mouseY=confirmation?-1: pointer.y*96.f/dpi;
         if(mouseY>=170&&mouseY<h-42&&contains(graph,mouseX,mouseY)&&!state.history.empty()) {
             const auto end=state.paused?state.history.back().monotonic:prefneko::Clock::now();
             const double wanted=(graph.right-mouseX)/(graph.right-graph.left)*range;
@@ -819,7 +821,7 @@ public:
         const auto status=wide(state.gpuBandwidthStatus);
         text(status,rect(x+22,y+187,content-44,24),10.5f,value?secondary:amber);
         hit(34,rect(x+22,y+187,content-44,24),status.c_str());
-        const float mouseX=pointer.x*96.f/dpi,mouseY=clearConfirmation?-1: pointer.y*96.f/dpi;
+        const float mouseX=pointer.x*96.f/dpi,mouseY=confirmation?-1: pointer.y*96.f/dpi;
         if(mouseY>=170&&mouseY<h-42&&contains(graph,mouseX,mouseY)) {
             // Same time-based selection as the memory chart; ignore missing/other-device data.
             const double wanted=(graph.right-mouseX)/(graph.right-graph.left)*range;
@@ -863,7 +865,7 @@ public:
     }
     void openClearConfirmation(const std::string& serial,int origin,bool all=false) {
         if((!all&&serial.empty())||!hasSamples(all?std::string{}:serial))return;
-        ClearConfirmation target;
+        Confirmation target;
         target.origin=origin;target.all=all;
         // Freeze the complete displayed scope, including offline/empty devices.
         // Never resolve destructive targets from a later view or discovery result.
@@ -874,28 +876,52 @@ public:
         if(target.serials.empty())return;
         if(all)target.model=L"本次范围："+std::to_wstring(target.serials.size())+L" 台设备";
         endEdit();
-        clearConfirmation=std::move(target);
-        hover=0;focus=clearCancel;modalPressed=0;pointer={-1,-1};hits.clear();
+        beginConfirmation(std::move(target));
+    }
+    void requestExit() {
+        if(monitor.close()){DestroyWindow(window);return;} // Atomic check across all samplers.
+        Confirmation target;
+        target.exit=true;target.origin=focus;
+        if(aliasInput){ShowWindow(aliasInput,SW_HIDE);SetFocus(window);}
+        beginConfirmation(std::move(target));
+    }
+    void beginConfirmation(Confirmation target) {
+        confirmation=std::move(target);
+        hover=0;focus=modalCancel;modalPressed=0;pointer={-1,-1};hits.clear();
         draggingScroll=false;
         if(GetCapture()==window)ReleaseCapture();
         invalidate();
     }
-    void closeClearConfirmation(bool confirmed) {
-        if(!clearConfirmation)return;
-        const auto target=*clearConfirmation;
-        clearConfirmation.reset();modalPressed=0;hover=0;focus=target.origin;pointer={-1,-1};hits.clear();
+    void closeConfirmation(bool confirmed) {
+        if(!confirmation)return;
+        const auto target=*confirmation;
+        confirmation.reset();modalPressed=0;hover=0;focus=target.origin;pointer={-1,-1};hits.clear();
         if(GetCapture()==window)ReleaseCapture();
-        if(confirmed){
+        if(target.exit){
+            if(confirmed){monitor.close(true);DestroyWindow(window);return;}
+            if(aliasInput){ShowWindow(aliasInput,SW_SHOW);SetFocus(aliasInput);} // Restore the unsaved draft.
+        }else if(confirmed){
             monitor.clearDevices(target.serials);
             toast(target.all?L"已清空本次 "+std::to_wstring(target.serials.size())+L" 台设备的采样记录":L"已清空 "+target.model+L" 的采样记录");
         }
         syncState();invalidate();
     }
-    void drawClearConfirmation() {
-        if(!clearConfirmation)return;
+    void drawConfirmation() {
+        if(!confirmation)return;
         // Keep background sampling alive, but replace all underlying hit targets.
         hits.clear();
         fill(rect(0,0,w,h),ColorF(0x272A36,0.24f));
+        if(confirmation->exit){
+            constexpr float dw=392,dh=156;
+            const float x=(w-dw)/2,y=(h-dh)/2;
+            card(rect(x,y,dw,dh));
+            text(L"关闭 PrefNeko？",rect(x+24,y+17,dw-48,32),18,ink,true);
+            text(L"关闭将丢失本次未清空的采样记录。",rect(x+24,y+53,dw-48,26),13,secondary);
+            button(modalCancel,rect(x+dw-232,y+dh-58,88,34),L"取消",-1,true);
+            button(modalConfirm,rect(x+dw-132,y+dh-58,108,34),L"关闭并清空");
+            hit(modalDismiss,rect(w-46,0,46,30)); // Closing the prompt is cancellation.
+            return;
+        }
         constexpr float dw=456,dh=292;
         const float x=(w-dw)/2,y=(h-dh)/2;
         round(rect(x,y+8,dw,dh),16,ColorF(0x272A36,0.10f));
@@ -906,19 +932,19 @@ public:
         round(rect(x+39,y+31,6,4),1.5f,purple,true);
         round(rect(x+36,y+35,12,15),2,purple,true);
         line(x+40,y+39,x+40,y+46,purple,1.5f);line(x+44,y+39,x+44,y+46,purple,1.5f);
-        text(clearConfirmation->all?L"清空全部采样记录？":L"清空采样记录？",rect(x+74,y+23,dw-98,38),18,ink,true);
+        text(confirmation->all?L"清空全部采样记录？":L"清空采样记录？",rect(x+74,y+23,dw-98,38),18,ink,true);
         text(L"将清空记录并重置本轮统计，此操作不可撤销。",rect(x+24,y+74,dw-48,24),12,secondary);
         round(rect(x+24,y+110,dw-48,60),9,bg);
-        text(clearConfirmation->model,rect(x+38,y+118,dw-190,23),12.5f,ink,true);
-        text(clearConfirmation->all?L"已固定本次范围，新接入设备不会被清空":wide(clearConfirmation->serials.front()),rect(x+38,y+141,dw-76,18),10.5f,muted);
+        text(confirmation->model,rect(x+38,y+118,dw-190,23),12.5f,ink,true);
+        text(confirmation->all?L"已固定本次范围，新接入设备不会被清空":wide(confirmation->serials.front()),rect(x+38,y+141,dw-76,18),10.5f,muted);
         std::size_t count=0;
         for(const auto& item:fleet.devices)
-            if(std::find(clearConfirmation->serials.begin(),clearConfirmation->serials.end(),item.device.serial)!=clearConfirmation->serials.end())count+=item.state.sampleCount;
+            if(std::find(confirmation->serials.begin(),confirmation->serials.end(),item.device.serial)!=confirmation->serials.end())count+=item.state.sampleCount;
         text(std::to_wstring(count)+L" 条记录",rect(x+dw-146,y+118,108,23),11,secondary,false,DWRITE_TEXT_ALIGNMENT_TRAILING);
-        text(clearConfirmation->all?L"包含离线设备，不改变各设备的连接与采样状态。":L"仅影响此设备，其他设备与当前采样状态保持不变。",rect(x+24,y+181,dw-48,22),11,secondary);
+        text(confirmation->all?L"包含离线设备，不改变各设备的连接与采样状态。":L"仅影响此设备，其他设备与当前采样状态保持不变。",rect(x+24,y+181,dw-48,22),11,secondary);
         text(L"建议先导出；正在进行的采样会继续产生新记录。",rect(x+24,y+203,dw-48,20),10.5f,muted);
-        button(clearCancel,rect(x+dw-228,y+dh-58,88,34),L"取消");
-        button(clearConfirm,rect(x+dw-128,y+dh-58,104,34),clearConfirmation->all?L"清空全部":L"确认清空",-1,true);
+        button(modalCancel,rect(x+dw-228,y+dh-58,88,34),L"取消");
+        button(modalConfirm,rect(x+dw-128,y+dh-58,104,34),confirmation->all?L"清空全部":L"确认清空",-1,true);
     }
     void records(float x,float content) {
         const float y=174;
@@ -957,10 +983,16 @@ public:
         if(!state.history.empty())text(L"最新在前  ·  "+std::to_wstring(scroll+1)+L"–"+std::to_wstring(std::min(scroll+rows,static_cast<int>(state.history.size()))),rect(x+24,h-80,content-48,24),10.5f,muted);
     }
     void draw() {
-        if(!rt){RECT client;GetClientRect(window,&client);
-            if(FAILED(factory->CreateHwndRenderTarget(RenderTargetProperties(),HwndRenderTargetProperties(window,SizeU(client.right,client.bottom)),&rt)))return;
-            rt->SetDpi(dpi,dpi);rt->CreateSolidColorBrush(ink,&brush);
+        if(!screen){
+            RECT client;GetClientRect(window,&client);
+            if(FAILED(factory->CreateHwndRenderTarget(RenderTargetProperties(),HwndRenderTargetProperties(window,SizeU(client.right,client.bottom)),&screen)))return;
+            screen->SetDpi(dpi,dpi);
         }
+        if(!screenBrush && FAILED(screen->CreateSolidColorBrush(ink,&screenBrush)))return;
+        if(paintScene(screen.Get(),screenBrush.Get())==D2DERR_RECREATE_TARGET){screenBrush.Reset();screen.Reset();}
+    }
+    HRESULT paintScene(ID2D1RenderTarget* target,ID2D1SolidColorBrush* solid) {
+        rt=target;brush=solid;
         rt->BeginDraw();rt->Clear(bg);rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
         hits.clear();deviceInfoBounds={};sidebar();captionButtons();
         const float x=side+28,content=w-x-28;
@@ -1039,14 +1071,14 @@ public:
         else footer=!state.samplingStarted?L"点击“开始采样”后采集":state.paused?L"采样已暂停":L"SurfaceFlinger  ·  ADB";
         text(footer,rect(x,h-28,content-170,20),10,muted);
         text(L"PrefNeko  /  Desktop",rect(right-170,h-28,170,20),10,muted,false,DWRITE_TEXT_ALIGNMENT_TRAILING);
-        drawClearConfirmation();
+        drawConfirmation();
         if(focus){bool visible=false;for(const auto& b:hits)if(b.id==focus){round(b.bounds,7,purple,true);visible=true;}if(!visible)focus=0;}
         for(const auto& b:hits)if(b.id==hover&&!b.tip.empty()){
             const float px=std::min(w-245.f,pointer.x*96.f/dpi+12),py=std::min(h-30.f,pointer.y*96.f/dpi+18);
             round(rect(px,py,230,26),6,ink);text(b.tip,rect(px+8,py,214,26),10,white);break;
         }
-        if(!clearConfirmation)deviceInfoTooltip();
-        if(rt->EndDraw()==D2DERR_RECREATE_TARGET){brush.Reset();rt.Reset();}
+        if(!confirmation)deviceInfoTooltip();
+        const auto result=rt->EndDraw();rt=nullptr;brush.Reset();return result;
     }
     int at(float x,float y)const {for(const auto& b:hits)if(contains(b.bounds,x,y))return b.id;return 0;}
     void toast(std::wstring s){notice=std::move(s);noticeUntil=prefneko::Clock::now()+std::chrono::seconds(5);invalidate();}
@@ -1084,8 +1116,8 @@ public:
         DestroyMenu(menu);if(chosen>=1000&&chosen<1000+static_cast<int>(serials.size())){monitor.select(serials[chosen-1000]);page=1;}
     }
     void action(int id){
-        if(clearConfirmation){
-            if(id==clearCancel||id==clearConfirm)closeClearConfirmation(id==clearConfirm);
+        if(confirmation){
+            if(id==modalCancel||id==modalConfirm||id==modalDismiss)closeConfirmation(id==modalConfirm);
             return;
         }
         if(id>=1&&id<=3){
@@ -1165,7 +1197,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
             if(left)return HTLEFT;if(right)return HTRIGHT;if(top)return HTTOP;if(bottom)return HTBOTTOM;
         }
         const float x=p.x*96.f/app->dpi,y=p.y*96.f/app->dpi;
-        if(y<84&&!app->clearConfirmation&&app->at(x,y)==0)return HTCAPTION;
+        if(y<84&&!app->confirmation&&app->at(x,y)==0)return HTCAPTION;
         return HTCLIENT;
     }
     case WM_GETMINMAXINFO:{
@@ -1176,8 +1208,8 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
             m->ptMaxSize={info.rcWork.right-info.rcWork.left,info.rcWork.bottom-info.rcWork.top};
         }return 0;
     }
-    case WM_DPICHANGED:{app->dpi=HIWORD(wp);auto* r=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);if(app->rt)app->rt->SetDpi(app->dpi,app->dpi);app->layoutAlias(true);app->invalidate();return 0;}
-    case WM_SIZE:{RECT r;GetClientRect(hwnd,&r);app->w=r.right*96.f/app->dpi;app->h=r.bottom*96.f/app->dpi;if(app->rt&&r.right&&r.bottom)app->rt->Resize(SizeU(r.right,r.bottom));app->layoutAlias();app->invalidate();return 0;}
+    case WM_DPICHANGED:{app->dpi=HIWORD(wp);auto* r=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);if(app->screen)app->screen->SetDpi(app->dpi,app->dpi);app->layoutAlias(true);app->invalidate();return 0;}
+    case WM_SIZE:{RECT r;GetClientRect(hwnd,&r);app->w=r.right*96.f/app->dpi;app->h=r.bottom*96.f/app->dpi;if(app->screen&&r.right&&r.bottom)app->screen->Resize(SizeU(r.right,r.bottom));app->layoutAlias();app->invalidate();return 0;}
     case WM_ERASEBKGND:return 1;
     case WM_PAINT:{PAINTSTRUCT paint;BeginPaint(hwnd,&paint);app->draw();EndPaint(hwnd,&paint);return 0;}
     case WM_TIMER:if(wp==timerId){app->syncState();app->invalidate();}return 0;
@@ -1187,9 +1219,9 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     case WM_LBUTTONDOWN:{
         if(app->aliasInput && GetFocus()==app->aliasInput)SetFocus(hwnd);
         const float x=GET_X_LPARAM(lp)*96.f/app->dpi,y=GET_Y_LPARAM(lp)*96.f/app->dpi;
-        if(app->clearConfirmation){
+        if(app->confirmation){
             const int id=app->at(x,y);
-            app->modalPressed=id==Desktop::clearCancel||id==Desktop::clearConfirm?id:0;
+            app->modalPressed=id==Desktop::modalCancel||id==Desktop::modalConfirm||id==Desktop::modalDismiss?id:0;
             if(app->modalPressed){app->focus=id;SetCapture(hwnd);app->invalidate();}
             return 0;
         }
@@ -1205,7 +1237,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         break;
     }
     case WM_LBUTTONUP:{
-        if(app->clearConfirmation){
+        if(app->confirmation){
             const int id=app->at(GET_X_LPARAM(lp)*96.f/app->dpi,GET_Y_LPARAM(lp)*96.f/app->dpi),pressed=app->modalPressed;
             app->modalPressed=0;if(GetCapture()==hwnd)ReleaseCapture();
             if(pressed&&pressed==id)app->action(id);
@@ -1223,7 +1255,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     }
     case WM_CAPTURECHANGED:app->draggingScroll=false;app->modalPressed=0;app->managementPressed=0;app->invalidate();return 0;
     case WM_MOUSEWHEEL:
-        if(app->clearConfirmation)return 0;
+        if(app->confirmation)return 0;
         if(app->page!=2){
             POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};ScreenToClient(hwnd,&p);
             if(p.x*96.f/app->dpi>side)app->scrollOverviewTo(app->pageScroll()-GET_WHEEL_DELTA_WPARAM(wp)/static_cast<float>(WHEEL_DELTA)*72);
@@ -1232,11 +1264,11 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     case WM_KEYDOWN:
         // A held activation key must not reach the page after dismissing the modal.
         if((wp==VK_RETURN||wp==VK_SPACE)&&(lp&(1LL<<30)))return 0;
-        if(app->clearConfirmation){
-            if(wp==VK_ESCAPE)app->closeClearConfirmation(false);
-            else if(wp==VK_TAB){app->focus=app->focus==Desktop::clearCancel?Desktop::clearConfirm:Desktop::clearCancel;app->invalidate();}
+        if(app->confirmation){
+            if(wp==VK_ESCAPE)app->closeConfirmation(false);
+            else if(wp==VK_TAB){app->focus=app->focus==Desktop::modalCancel?Desktop::modalConfirm:Desktop::modalCancel;app->invalidate();}
             else if(wp==VK_RETURN||wp==VK_SPACE){
-                if(app->focus==Desktop::clearCancel||app->focus==Desktop::clearConfirm)app->action(app->focus);
+                if(app->focus==Desktop::modalCancel||app->focus==Desktop::modalConfirm)app->action(app->focus);
             }
             return 0; // No sampling/export/navigation shortcuts may leak through the modal.
         }
@@ -1257,9 +1289,8 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     case WM_CLOSE:
         // Custom caption, Alt+F4 and the system menu all converge here.
         if (!IsWindowEnabled(hwnd)) return 0; // Native modal owner; X/Esc cancels that dialog.
-        if (app->clearConfirmation) app->closeClearConfirmation(false);
-        else if (app->monitor.close() || (prefneko::ui::confirmExit(hwnd) && app->monitor.close(true)))
-            DestroyWindow(hwnd);
+        if (app->confirmation) app->closeConfirmation(false);
+        else app->requestExit();
         return 0;
     case WM_DESTROY:app->endEdit();KillTimer(hwnd,timerId);PostQuitMessage(0);return 0;
     }

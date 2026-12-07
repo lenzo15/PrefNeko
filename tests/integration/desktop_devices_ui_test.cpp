@@ -126,13 +126,6 @@ struct App {
         DWORD code{}; GetExitCodeProcess(pi.hProcess,&code); check(code==0,"normal UI exit");
     }
 };
-void press(HWND dlg,int id) {
-    HWND control=GetDlgItem(dlg,id);
-    check(control && IsWindowEnabled(control),"expected enabled dialog button");
-    PostMessageW(dlg,WM_COMMAND,MAKEWPARAM(id,BN_CLICKED),reinterpret_cast<LPARAM>(control));
-}
-void closed(HWND dlg) { until([&]{return !IsWindow(dlg);},"dialog should close"); }
-void safeDefault(HWND dlg) { check(LOWORD(SendMessageW(dlg,DM_GETDEFID,0,0))==IDCANCEL,"expected Cancel default"); }
 }
 int wmain(int argc,wchar_t** argv) {
     try {
@@ -178,12 +171,31 @@ int wmain(int argc,wchar_t** argv) {
             check(fx.saved().find("桌面 A")!=std::string::npos,"delete requires a separate full confirmation click");
             app.cancelEdit();
             check(fx.saved().find("桌面 A")!=std::string::npos,"cancel inline delete preserves device");
+            app.firstCard(App::rename);
+            auto input=app.editor();
+            SendMessageW(input,WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"保留草稿"));
             RECT client{}; GetClientRect(app.main,&client);
-            app.clickMain(MulDiv(client.right,96,GetDpiForWindow(app.main))-23,15);
-            auto exit=app.window(L"关闭 PrefNeko？","caption close must detect paused history");
-            safeDefault(exit); PostMessageW(exit,WM_CLOSE,0,0); closed(exit);
-            PostMessageW(app.main,WM_SYSCOMMAND,SC_CLOSE,0); exit=app.window(L"关闭 PrefNeko？","system close after cancel preserves history");
-            press(exit,IDOK); app.exited();
+            auto caption=[&]{app.clickMain(MulDiv(client.right,96,GetDpiForWindow(app.main))-23,15);};
+            auto systemClose=[&]{SendMessageW(app.main,WM_SYSCOMMAND,SC_CLOSE,0);};
+            auto opened=[&]{
+                until([&]{return !IsWindowVisible(input);},"exit card must cover the inline input");
+                UpdateWindow(app.main);app.noDialog(); // A modal layer belongs to the main window.
+            };
+            auto canceled=[&]{
+                until([&]{return IsWindowVisible(input);},"cancel restores overview");
+                check(app.draft()==L"保留草稿","cancel preserves draft and records");
+            };
+            caption();opened();
+            const auto toDip=[&](int px){return MulDiv(px,96,GetDpiForWindow(app.main));};
+            app.clickMain((toDip(client.right)-392)/2+204,(toDip(client.bottom)-156)/2+115);canceled(); // centered Cancel
+            caption();opened();
+            SendMessageW(app.main,WM_KEYDOWN,VK_RETURN,0);canceled(); // default focus is Cancel
+            systemClose();opened();SendMessageW(app.main,WM_KEYDOWN,VK_ESCAPE,0);canceled();
+            caption();opened();caption();canceled(); // closing the prompt is also Cancel
+            systemClose();opened();systemClose();canceled();
+            systemClose();opened();
+            SendMessageW(app.main,WM_KEYDOWN,VK_TAB,0);SendMessageW(app.main,WM_KEYDOWN,VK_RETURN,0);
+            app.exited();
         }
         {
             App app(fx,privateDesktop); app.ready(fx);
