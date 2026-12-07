@@ -73,15 +73,25 @@ int main(int argc,char** argv) {
         return 0;
     }
     if(cmd.find("prefneko-gpu.")!=cmd.npos)return 0;
+    // A uses legacy output; B models a real Android 16 --list/--latency pair with different display/app rates.
+    const bool wrapped=serial=="B";
+    const auto view="SurfaceView["+package+"/.Main](BLAST)";
+    const auto lookup=wrapped?"a12bc34 "+view+" 01-02 03:04:05.678#44":view+"#4";
     if(cmd.find("--list")!=cmd.npos){
-        std::cout<<"mCurrentFocus=Window{abc u0 "<<package<<"/.Main}\nSurfaceView["<<package<<"/.Main](BLAST)#4\n";
+        std::cout<<"mCurrentFocus=Window{abc u0 "<<package<<"/.Main}\n";
+        if(wrapped)std::cout<<"RequestedLayerState{Background for "<<lookup<<" parentId=42 z=-1}\n"
+                            <<"RequestedLayerState{"<<lookup<<" parentId=42}\n";
+        else std::cout<<lookup<<"\n";
         return 0;
     }
     if(cmd.find("--latency")!=cmd.npos){
         if(env("PREFNEKO_FAKE_SLOW")==serial)Sleep(6000);
-        const long long period=index==2?33333333:16666667;
-        const auto end=static_cast<long long>(GetTickCount64())*1000000/period*period;
-        std::cout<<period<<"\n";
+        const auto mode=env("PREFNEKO_FAKE_LATENCY");
+        const long long period=wrapped?33333333:16666667;
+        const auto end=mode=="frozen"?8000000000LL:static_cast<long long>(GetTickCount64())*1000000/period*period;
+        std::cout<<"16666667\n";
+        // A wrong name on-device succeeds but returns only the display period.
+        if(argc!=5 || cmd!="dumpsys SurfaceFlinger --latency '"+lookup+"'" || mode=="header")return 0;
         for(int i=127;i>=0;--i)std::cout<<"0 "<<end-i*period<<" 0\n";
         return 0;
     }
