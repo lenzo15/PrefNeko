@@ -30,13 +30,13 @@ add_executable(PrefNekoUI WIN32 desktop/desktop.cpp desktop/dialogs.cpp "${windo
 target_include_directories(PrefNekoUI PRIVATE "${windows_resources}")
 set_property(SOURCE "${windows_resources}/desktop.rc" APPEND PROPERTY OBJECT_DEPENDS
     "${windows_resources}/prefneko.ico" "${windows_resources}/desktop.manifest"
-    "${windows_resources}/version.rc")
+    "${windows_resources}/version.rc" "${windows_resources}/app_icon.h")
 if(MSVC)
     target_link_options(PrefNekoUI PRIVATE /MANIFEST:NO)
 endif()
 target_compile_definitions(PrefNekoUI PRIVATE UNICODE _UNICODE PREFNEKO_DESKTOP)
 target_link_libraries(PrefNekoUI PRIVATE
-    prefneko_monitor d2d1 dwrite dwmapi comdlg32 shell32 ole32)
+    prefneko_monitor d2d1 dwrite dwmapi comdlg32 shell32 ole32 windowscodecs)
 
 # Runtime layout stays tools/android/... relative to the executable.
 # The test-only adb.exe is deliberately outside this directory.
