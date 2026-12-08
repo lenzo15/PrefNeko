@@ -96,7 +96,7 @@ ABI：arm64-v8a；最低 Android API 28；静态 C++ 运行库。脚本输出到
 
 ## 图标
 
-图标和 manifest 位于 `resources/windows/`。可选图标再生成脚本需要 Python 和 Pillow：
+`resources/windows/prefneko.svg` 是品牌图标源文件，也是中英文 README 使用的图标。Windows 桌面 EXE 内嵌由它生成的多尺寸 `prefneko.ico`；窗口、任务栏和侧栏品牌位共用这项资源。侧栏「实时监控」中的脉搏线是功能图标，不是品牌标志。更新 SVG 后，用 Python 和 Pillow 重新生成 ICO：
 
 ```powershell
 python .\scripts\make_icon.py

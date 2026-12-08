@@ -4,6 +4,7 @@
 #include <windowsx.h>
 #include <d2d1.h>
 #include <dwrite.h>
+#include <wincodec.h>
 #include <dwmapi.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -12,6 +13,7 @@
 #include "monitor_fleet.hpp"
 #include "dialogs.hpp"
 #include "dialog_ids.h"
+#include "app_icon.h"
 #include <algorithm>
 #include <cmath>
 #include <deque>
@@ -26,6 +28,7 @@ using Microsoft::WRL::ComPtr;
 using namespace D2D1;
 namespace {
 constexpr float side = 218;
+constexpr float brandSize = 34; // DIPs in the sidebar.
 constexpr UINT_PTR timerId = 1;
 const auto ink = ColorF(0x272A36), muted = ColorF(0x9396A5), secondary = ColorF(0x6C7182);
 const auto purple = ColorF(0x7866D5), blue = ColorF(0x5C8DDA), teal = ColorF(0x309F90), amber = ColorF(0xCF9852);
@@ -45,6 +48,30 @@ std::wstring timeOf(std::chrono::system_clock::time_point time, const wchar_t* f
 }
 D2D1_RECT_F rect(float x, float y, float w, float h) { return RectF(x, y, x + w, y + h); }
 bool contains(D2D1_RECT_F r, float x, float y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
+
+// Decode the same embedded ICO as Explorer and the window class. Downsample its
+// largest frame once per render target/DPI, preserving the transparent margins.
+ComPtr<ID2D1Bitmap> loadBrandBitmap(ID2D1RenderTarget* target, float dpi) {
+    ComPtr<IWICImagingFactory> imaging;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&imaging)))) return {};
+    const auto icon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),
+        MAKEINTRESOURCEW(IDI_PREFNEKO), IMAGE_ICON, 256, 256, LR_DEFAULTCOLOR));
+    if (!icon) return {};
+    ComPtr<IWICBitmap> source;
+    const HRESULT decoded = imaging->CreateBitmapFromHICON(icon, &source);
+    DestroyIcon(icon);
+    ComPtr<IWICBitmapSource> premultiplied;
+    ComPtr<IWICBitmapScaler> scaler;
+    ComPtr<ID2D1Bitmap> result;
+    const auto pixels = static_cast<UINT>(std::lround(brandSize * dpi / 96.f));
+    if (SUCCEEDED(decoded) &&
+        SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppPBGRA, source.Get(), &premultiplied)) &&
+        SUCCEEDED(imaging->CreateBitmapScaler(&scaler)) &&
+        SUCCEEDED(scaler->Initialize(premultiplied.Get(), pixels, pixels, WICBitmapInterpolationModeFant)))
+        target->CreateBitmapFromWicBitmap(scaler.Get(), &result);
+    return result;
+}
 
 struct Hit { int id; D2D1_RECT_F bounds; std::wstring tip; };
 class Desktop {
@@ -71,6 +98,7 @@ public:
     ComPtr<IDWriteFactory> fonts;
     ComPtr<ID2D1HwndRenderTarget> screen;
     ComPtr<ID2D1SolidColorBrush> screenBrush;
+    ComPtr<ID2D1Bitmap> screenBrand;
     ID2D1RenderTarget* rt{}; // Active only while painting a scene.
     ComPtr<ID2D1SolidColorBrush> brush;
     std::map<int, ComPtr<IDWriteTextFormat>> formats;
@@ -325,12 +353,16 @@ public:
             hit(id,r);
         }
     }
-    void sidebar() {
+    void sidebar(ID2D1Bitmap* brand) {
         fill(rect(0,0,side,h),ColorF(0xF0F1F6)); line(side,0,side,h,ColorF(0xE8E9EF));
         // Keep the brand close to the top edge and align navigation with the main header card.
         constexpr float brandTop=32.f, navigationTop=94.f;
         constexpr float deviceHeaderTop=navigationTop+3*44+24, deviceListTop=deviceHeaderTop+38;
-        round(rect(22,brandTop,34,34),10,purple); icon(0,30,brandTop+8,white,18);
+        if (brand) {
+            // Place the pre-scaled bitmap on whole device pixels, including at 125% / 175%.
+            const float scale=dpi/96.f, size=brand->GetPixelSize().width/scale;
+            rt->DrawBitmap(brand,rect(std::round(22*scale)/scale,std::round(brandTop*scale)/scale,size,size));
+        }
         text(L"PrefNeko",rect(67,brandTop-1,135,25),19,ink,true);
         text(L"ANDROID MONITOR",rect(67,brandTop+24,134,13),8.5f,muted,true);
         const wchar_t* pages[]={L"设备总览",L"实时监控",L"采样记录"};
@@ -982,19 +1014,24 @@ public:
         if(state.history.empty())text(L"暂无采样",rect(x,y+120,content,h-y-200),14,muted,false,DWRITE_TEXT_ALIGNMENT_CENTER);
         if(!state.history.empty())text(L"最新在前  ·  "+std::to_wstring(scroll+1)+L"–"+std::to_wstring(std::min(scroll+rows,static_cast<int>(state.history.size()))),rect(x+24,h-80,content-48,24),10.5f,muted);
     }
+    void updateScreenDpi() {
+        if (!screen) return;
+        screen->SetDpi(dpi,dpi);
+        screenBrand=loadBrandBitmap(screen.Get(),dpi);
+    }
     void draw() {
         if(!screen){
             RECT client;GetClientRect(window,&client);
             if(FAILED(factory->CreateHwndRenderTarget(RenderTargetProperties(),HwndRenderTargetProperties(window,SizeU(client.right,client.bottom)),&screen)))return;
-            screen->SetDpi(dpi,dpi);
+            updateScreenDpi();
         }
         if(!screenBrush && FAILED(screen->CreateSolidColorBrush(ink,&screenBrush)))return;
-        if(paintScene(screen.Get(),screenBrush.Get())==D2DERR_RECREATE_TARGET){screenBrush.Reset();screen.Reset();}
+        if(paintScene(screen.Get(),screenBrush.Get(),screenBrand.Get())==D2DERR_RECREATE_TARGET){screenBrand.Reset();screenBrush.Reset();screen.Reset();}
     }
-    HRESULT paintScene(ID2D1RenderTarget* target,ID2D1SolidColorBrush* solid) {
+    HRESULT paintScene(ID2D1RenderTarget* target,ID2D1SolidColorBrush* solid,ID2D1Bitmap* brand) {
         rt=target;brush=solid;
         rt->BeginDraw();rt->Clear(bg);rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
-        hits.clear();deviceInfoBounds={};sidebar();captionButtons();
+        hits.clear();deviceInfoBounds={};sidebar(brand);captionButtons();
         const float x=side+28,content=w-x-28;
         text(page==0?L"设备总览":page==1?L"性能概览":L"采样记录",rect(x,33,250,39),25,ink,true);
         const float right=x+content;
@@ -1208,7 +1245,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
             m->ptMaxSize={info.rcWork.right-info.rcWork.left,info.rcWork.bottom-info.rcWork.top};
         }return 0;
     }
-    case WM_DPICHANGED:{app->dpi=HIWORD(wp);auto* r=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);if(app->screen)app->screen->SetDpi(app->dpi,app->dpi);app->layoutAlias(true);app->invalidate();return 0;}
+    case WM_DPICHANGED:{app->dpi=HIWORD(wp);auto* r=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);app->updateScreenDpi();app->layoutAlias(true);app->invalidate();return 0;}
     case WM_SIZE:{RECT r;GetClientRect(hwnd,&r);app->w=r.right*96.f/app->dpi;app->h=r.bottom*96.f/app->dpi;if(app->screen&&r.right&&r.bottom)app->screen->Resize(SizeU(r.right,r.bottom));app->layoutAlias();app->invalidate();return 0;}
     case WM_ERASEBKGND:return 1;
     case WM_PAINT:{PAINTSTRUCT paint;BeginPaint(hwnd,&paint);app->draw();EndPaint(hwnd,&paint);return 0;}
@@ -1306,7 +1343,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show){
         LocalFree(argv);
         Desktop app(std::move(serial));app.initialize();app.dpi=static_cast<float>(GetDpiForSystem());
         WNDCLASSEXW wc{sizeof(wc)};wc.lpfnWndProc=windowProc;wc.hInstance=instance;wc.lpszClassName=L"PrefNeko.Desktop";
-        wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(101));wc.hIconSm=wc.hIcon;
+        wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(IDI_PREFNEKO));wc.hIconSm=wc.hIcon;
         RegisterClassExW(&wc);
         MONITORINFO info{sizeof(info)};GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&info);
         const int width=std::min<int>(static_cast<int>(1280*app.dpi/96),info.rcWork.right-info.rcWork.left);
